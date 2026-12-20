@@ -25,13 +25,13 @@
                 android:paddingStart="7dp" android:paddingEnd="4dp">
                 <TextView android:id="@+id/widget_title" android:layout_width="match_parent"
                     android:layout_height="wrap_content" android:text="Music"
-                    android:textSize="17sp" android:fontFamily="sans-serif-medium"
+                    android:textSize="15sp" android:fontFamily="sans-serif-medium"
                     android:textColor="#FFFCF9" android:includeFontPadding="false"
                     android:maxLines="1" android:ellipsize="end"/>
                 <TextView android:id="@+id/widget_author" android:layout_width="match_parent"
                     android:layout_height="wrap_content" android:text="点此打开播放器"
                     android:layout_marginTop="3dp" android:includeFontPadding="false"
-                    android:textSize="12sp" android:textColor="#C9FFFCFA"
+                    android:textSize="11sp" android:textColor="#C9FFFCFA"
                     android:maxLines="1" android:ellipsize="end"/>
             </LinearLayout>
             <LinearLayout android:id="@+id/widget_controls" android:layout_width="match_parent" android:layout_height="42dp"

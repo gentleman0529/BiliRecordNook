@@ -256,8 +256,9 @@ class PlaybackWidget : AppWidgetProvider() {
                 fun scaled(scale: Float) = RemoteViews(views).apply {
                     fun pixels(dp: Int) = (dp * scale * context.resources.displayMetrics.density + 0.5f).toInt()
                     setViewPadding(R.id.widget_content, pixels(12), 0, pixels(12), 0)
-                    setTextViewTextSize(R.id.widget_title, TypedValue.COMPLEX_UNIT_SP, 17f * scale)
-                    setTextViewTextSize(R.id.widget_author, TypedValue.COMPLEX_UNIT_SP, 12f * scale)
+                    val textScale = scale.coerceAtMost(1.2f)
+                    setTextViewTextSize(R.id.widget_title, TypedValue.COMPLEX_UNIT_SP, 15f * textScale)
+                    setTextViewTextSize(R.id.widget_author, TypedValue.COMPLEX_UNIT_SP, 11f * textScale)
                     setViewLayoutHeight(R.id.widget_controls, 42f * scale, TypedValue.COMPLEX_UNIT_DIP)
                     setViewLayoutMargin(R.id.widget_controls, RemoteViews.MARGIN_TOP, 5f * scale, TypedValue.COMPLEX_UNIT_DIP)
                     fun padButton(id: Int, dp: Int) = setViewPadding(id, 0, pixels(dp), 0, pixels(dp))
