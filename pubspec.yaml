@@ -1,7 +1,7 @@
 name: bili_music_next
 description: Independent Android music player with a Material 3 interface.
 publish_to: none
-version: 0.1.30+31
+version: 0.1.31+32
 
 environment:
   sdk: ^3.13.4

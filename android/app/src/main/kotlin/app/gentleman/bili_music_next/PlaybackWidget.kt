@@ -261,10 +261,10 @@ class PlaybackWidget : AppWidgetProvider() {
                     setViewLayoutHeight(R.id.widget_controls, 42f * scale, TypedValue.COMPLEX_UNIT_DIP)
                     setViewLayoutMargin(R.id.widget_controls, RemoteViews.MARGIN_TOP, 5f * scale, TypedValue.COMPLEX_UNIT_DIP)
                     fun padButton(id: Int, dp: Int) = setViewPadding(id, 0, pixels(dp), 0, pixels(dp))
-                    padButton(R.id.widget_previous, 9)
-                    padButton(R.id.widget_play, 8)
-                    padButton(R.id.widget_next, 9)
-                    padButton(R.id.widget_mode, 11)
+                    padButton(R.id.widget_previous, 11)
+                    padButton(R.id.widget_play, 11)
+                    padButton(R.id.widget_next, 11)
+                    padButton(R.id.widget_mode, 12)
                 }
                 RemoteViews(mapOf(
                     SizeF(210f, 96f) to views,
