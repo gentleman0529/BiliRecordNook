@@ -261,11 +261,12 @@ class PlaybackWidget : AppWidgetProvider() {
                     setTextViewTextSize(R.id.widget_author, TypedValue.COMPLEX_UNIT_SP, 11f * textScale)
                     setViewLayoutHeight(R.id.widget_controls, 42f * scale, TypedValue.COMPLEX_UNIT_DIP)
                     setViewLayoutMargin(R.id.widget_controls, RemoteViews.MARGIN_TOP, 5f * scale, TypedValue.COMPLEX_UNIT_DIP)
-                    fun padButton(id: Int, dp: Int) = setViewPadding(id, 0, pixels(dp), 0, pixels(dp))
-                    padButton(R.id.widget_previous, 11)
-                    padButton(R.id.widget_play, 11)
-                    padButton(R.id.widget_next, 11)
-                    padButton(R.id.widget_mode, 12)
+                    // The previous icon has a 3.5/24 inset before its first visible stroke.
+                    setViewPadding(R.id.widget_open, pixels(10), 0, pixels(4), 0)
+                    setViewPadding(R.id.widget_previous, pixels(8), pixels(12), 0, pixels(12))
+                    setViewPadding(R.id.widget_play, 0, pixels(12), 0, pixels(12))
+                    setViewPadding(R.id.widget_next, 0, pixels(12), 0, pixels(12))
+                    setViewPadding(R.id.widget_mode, 0, pixels(13), 0, pixels(13))
                 }
                 RemoteViews(mapOf(
                     SizeF(210f, 96f) to views,
