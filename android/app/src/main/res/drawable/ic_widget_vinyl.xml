@@ -7,7 +7,9 @@
         android:pathData="M48,48L7,28Q14,14 31,5ZM48,48L89,68Q82,82 65,91Z"/>
     <path android:strokeColor="#28FFF3E7" android:strokeWidth="0.45"
         android:pathData="M48,4a44,44 0,1 1,0 88a44,44 0,1 1,0 -88M48,7a41,41 0,1 1,0 82a41,41 0,1 1,0 -82M48,10a38,38 0,1 1,0 76a38,38 0,1 1,0 -76"/>
-    <path android:fillColor="#E58F79" android:pathData="M48,14a34,34 0,1 1,0 68a34,34 0,1 1,0 -68"/>
-    <path android:fillColor="#FFE9D9" android:pathData="M48,42a6,6 0,1 1,0 12a6,6 0,1 1,0 -12"/>
-    <path android:fillColor="#261F22" android:pathData="M48,45a3,3 0,1 1,0 6a3,3 0,1 1,0 -6"/>
+    <path android:fillColor="#F3B293" android:pathData="M48,14a34,34 0,1 1,0 68a34,34 0,1 1,0 -68"/>
+    <path android:fillColor="#FFE2BA" android:pathData="M59,26a9,9 0,1 1,0 18a9,9 0,1 1,0 -18"/>
+    <path android:fillColor="#E48872" android:pathData="M14,48C34,33 46,60 82,48A34,34 0,0 1,14 48Z"/>
+    <path android:fillColor="#AF5352" android:pathData="M16,59.49C42,67 55,39 82,48A34,34 0,0 1,16 59.49Z"/>
+    <path android:fillColor="#743F49" android:pathData="M22,69.91C45,53 59,73 79,61.96A34,34 0,0 1,22 69.91Z"/>
 </vector>

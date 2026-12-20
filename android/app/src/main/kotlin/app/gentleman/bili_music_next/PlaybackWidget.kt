@@ -200,11 +200,6 @@ class PlaybackWidget : AppWidgetProvider() {
                 })
             }
             canvas.drawCircle(center, center, labelRadius, paint)
-            paint.shader = null
-            paint.color = Color.argb(190, 255, 247, 235)
-            canvas.drawCircle(center, center, 9f, paint)
-            paint.color = shadow
-            canvas.drawCircle(center, center, 6f, paint)
             return bitmap
         }
 
