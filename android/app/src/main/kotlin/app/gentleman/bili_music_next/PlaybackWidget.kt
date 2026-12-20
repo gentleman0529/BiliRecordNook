@@ -15,6 +15,7 @@ import android.graphics.Paint
 import android.graphics.BitmapShader
 import android.graphics.Matrix
 import android.graphics.Shader
+import android.graphics.SweepGradient
 import android.os.Handler
 import android.os.Looper
 import android.support.v4.media.MediaBrowserCompat
@@ -68,7 +69,7 @@ class PlaybackWidget : AppWidgetProvider() {
     }
 
     companion object {
-        private data class Artwork(val url: String, val vinyl: Bitmap, val tint: Int)
+        private data class Artwork(val url: String, val vinyl: Bitmap, val tint: Bitmap)
 
         private const val PREFS = "player_widget"
         private const val CYCLE = "app.gentleman.bili_music_next.CYCLE_MODE"
@@ -133,53 +134,77 @@ class PlaybackWidget : AppWidgetProvider() {
             }
         }
 
-        private fun coverTint(cover: Bitmap): Int {
-            val size = 12
-            val sample = Bitmap.createScaledBitmap(cover, size, size, true)
-            val pixels = IntArray(size * size)
-            sample.getPixels(pixels, 0, size, 0, 0, size, size)
+        private fun coverTint(cover: Bitmap): Bitmap {
+            // Use only a sampled hue. No image detail reaches the glass layer.
+            val sample = Bitmap.createScaledBitmap(cover, 12, 12, true)
+            val pixels = IntArray(144)
+            sample.getPixels(pixels, 0, 12, 0, 0, 12, 12)
             if (sample !== cover) sample.recycle()
-            return Color.argb(
-                46,
-                pixels.sumOf { Color.red(it) } / pixels.size,
-                pixels.sumOf { Color.green(it) } / pixels.size,
-                pixels.sumOf { Color.blue(it) } / pixels.size
-            )
+            val hsv = FloatArray(3)
+            var red = 0f
+            var green = 0f
+            var blue = 0f
+            var total = 0f
+            for (pixel in pixels) {
+                Color.colorToHSV(pixel, hsv)
+                val weight = (0.1f + hsv[1] * hsv[2]) * Color.alpha(pixel) / 255f
+                red += Color.red(pixel) * weight
+                green += Color.green(pixel) * weight
+                blue += Color.blue(pixel) * weight
+                total += weight
+            }
+            val divisor = total.coerceAtLeast(1f)
+            Color.RGBToHSV((red / divisor).toInt(), (green / divisor).toInt(),
+                (blue / divisor).toInt(), hsv)
+            if (hsv[1] < 0.1f) hsv[0] = 16f
+            val saturation = hsv[1].coerceIn(0.16f, 0.55f)
+            val light = Color.HSVToColor(161, floatArrayOf(hsv[0], saturation, 0.57f))
+            val dark = Color.HSVToColor(118, floatArrayOf(hsv[0], saturation * 0.68f, 0.24f))
+            val tint = Bitmap.createBitmap(128, 64, Bitmap.Config.ARGB_8888)
+            val paint = Paint(Paint.DITHER_FLAG).apply {
+                shader = LinearGradient(0f, 0f, 116f, 48f, light, dark, Shader.TileMode.CLAMP)
+            }
+            Canvas(tint).drawPaint(paint)
+            return tint
         }
 
         private fun vinylCover(cover: Bitmap): Bitmap {
-            val bitmap = Bitmap.createBitmap(184, 184, Bitmap.Config.ARGB_8888)
+            val bitmap = Bitmap.createBitmap(360, 360, Bitmap.Config.ARGB_8888)
             val canvas = Canvas(bitmap)
-            val paint = Paint(Paint.ANTI_ALIAS_FLAG)
-            paint.shader = LinearGradient(
-                12f, 6f, 174f, 178f,
-                Color.rgb(54, 47, 59), Color.rgb(16, 14, 21),
-                Shader.TileMode.CLAMP
-            )
-            canvas.drawCircle(92f, 92f, 87f, paint)
+            val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+            val center = 180f
+            val labelRadius = 129f
+            val shadow = Color.rgb(20, 19, 22)
+            val sheen = Color.rgb(69, 65, 65)
+            paint.shader = SweepGradient(center, center,
+                intArrayOf(shadow, sheen, shadow, shadow, sheen, shadow, shadow),
+                floatArrayOf(0f, 0.1f, 0.2f, 0.5f, 0.6f, 0.7f, 1f))
+            canvas.drawCircle(center, center, 175f, paint)
             paint.shader = null
             paint.style = Paint.Style.STROKE
-            paint.strokeWidth = 1.9f
-            paint.color = Color.argb(92, 255, 245, 237)
-            for (radius in listOf(86f, 76f, 66f, 59f)) {
-                canvas.drawCircle(92f, 92f, radius, paint)
+            paint.strokeWidth = 1.5f
+            paint.color = Color.argb(80, 255, 249, 241)
+            canvas.drawCircle(center, center, 175f, paint)
+            paint.strokeWidth = 1f
+            paint.color = Color.argb(30, 255, 249, 241)
+            for (radius in 135..170 step 5) {
+                canvas.drawCircle(center, center, radius.toFloat(), paint)
             }
             paint.style = Paint.Style.FILL
             paint.alpha = 255
-            paint.isFilterBitmap = true
-            val labelRadius = 55f
-            val labelSize = 2 * labelRadius
-            val scale = labelSize / minOf(cover.width, cover.height)
+            val scale = 2 * labelRadius / minOf(cover.width, cover.height)
             paint.shader = BitmapShader(cover, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP).apply {
                 setLocalMatrix(Matrix().apply {
                     setScale(scale, scale)
-                    postTranslate(92f - cover.width * scale / 2, 92f - cover.height * scale / 2)
+                    postTranslate(center - cover.width * scale / 2, center - cover.height * scale / 2)
                 })
             }
-            canvas.drawCircle(92f, 92f, labelRadius, paint)
+            canvas.drawCircle(center, center, labelRadius, paint)
             paint.shader = null
-            paint.color = Color.rgb(28, 24, 33)
-            canvas.drawCircle(92f, 92f, 5f, paint)
+            paint.color = Color.argb(190, 255, 247, 235)
+            canvas.drawCircle(center, center, 9f, paint)
+            paint.color = shadow
+            canvas.drawCircle(center, center, 6f, paint)
             return bitmap
         }
 
@@ -204,7 +229,7 @@ class PlaybackWidget : AppWidgetProvider() {
             })
             views.setContentDescription(R.id.widget_mode, mode)
             val currentArtwork = artwork?.takeIf { it.url == selectedUrl }
-            views.setInt(R.id.widget_tint, "setBackgroundColor", currentArtwork?.tint ?: Color.TRANSPARENT)
+            views.setImageViewBitmap(R.id.widget_tint, currentArtwork?.tint)
             val spinning = prefs.getBoolean("spinning", false)
             views.removeAllViews(R.id.widget_rotation)
             views.setViewVisibility(R.id.widget_cover, if (spinning) View.INVISIBLE else View.VISIBLE)
@@ -219,7 +244,9 @@ class PlaybackWidget : AppWidgetProvider() {
             val open = Intent(context, MainActivity::class.java)
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
             val flags = PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-            views.setOnClickPendingIntent(R.id.widget_open, PendingIntent.getActivity(context, 0, open, flags))
+            val openPlayer = PendingIntent.getActivity(context, 0, open, flags)
+            views.setOnClickPendingIntent(R.id.widget_open, openPlayer)
+            views.setOnClickPendingIntent(R.id.widget_record, openPlayer)
             views.setOnClickPendingIntent(R.id.widget_previous, key(context, KeyEvent.KEYCODE_MEDIA_PREVIOUS))
             views.setOnClickPendingIntent(R.id.widget_play, key(context, KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE))
             views.setOnClickPendingIntent(R.id.widget_next, key(context, KeyEvent.KEYCODE_MEDIA_NEXT))

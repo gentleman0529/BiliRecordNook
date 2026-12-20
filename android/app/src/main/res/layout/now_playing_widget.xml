@@ -1,48 +1,61 @@
 <FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
     android:layout_width="match_parent" android:layout_height="match_parent"
     android:background="@drawable/widget_surface" android:clipToOutline="true">
-    <FrameLayout android:id="@+id/widget_tint" android:layout_width="match_parent"
-        android:layout_height="match_parent"
-        android:importantForAccessibility="no"/>
+    <ImageView android:id="@+id/widget_tint"
+        android:layout_width="match_parent" android:layout_height="match_parent"
+        android:scaleType="fitXY" android:importantForAccessibility="no"/>
     <LinearLayout android:layout_width="match_parent" android:layout_height="match_parent"
+        android:background="@drawable/widget_glass"
         android:orientation="horizontal" android:gravity="center_vertical"
-        android:paddingStart="10dp" android:paddingEnd="10dp">
-        <FrameLayout android:layout_width="86dp" android:layout_height="86dp">
+        android:paddingStart="12dp" android:paddingEnd="12dp">
+        <FrameLayout android:id="@+id/widget_record"
+            android:layout_width="0dp" android:layout_weight="0.36"
+            android:layout_height="match_parent" android:layout_marginTop="7dp" android:layout_marginBottom="7dp">
             <ImageView android:id="@+id/widget_cover" android:layout_width="match_parent"
-                android:layout_height="match_parent"
-                android:src="@drawable/ic_widget_vinyl" android:scaleType="fitCenter"
-                android:importantForAccessibility="no"/>
+                android:layout_height="match_parent" android:src="@drawable/ic_widget_vinyl"
+                android:scaleType="fitCenter" android:importantForAccessibility="no"/>
             <FrameLayout android:id="@+id/widget_rotation" android:layout_width="match_parent"
                 android:layout_height="match_parent"/>
         </FrameLayout>
-        <LinearLayout android:layout_width="0dp" android:layout_weight="1"
-            android:layout_height="wrap_content" android:layout_marginStart="14dp"
+        <LinearLayout android:layout_width="0dp" android:layout_weight="0.64"
+            android:layout_height="wrap_content" android:layout_marginStart="9dp"
             android:orientation="vertical">
             <LinearLayout android:id="@+id/widget_open" android:layout_width="match_parent"
-                android:layout_height="wrap_content" android:orientation="vertical">
+                android:layout_height="wrap_content" android:orientation="vertical"
+                android:paddingStart="7dp" android:paddingEnd="4dp">
                 <TextView android:id="@+id/widget_title" android:layout_width="match_parent"
                     android:layout_height="wrap_content" android:text="Music"
-                    android:textSize="16sp" android:textStyle="bold" android:textColor="#FFFDFC"
+                    android:textSize="17sp" android:fontFamily="sans-serif-medium"
+                    android:textColor="#FFFCF9" android:includeFontPadding="false"
                     android:maxLines="1" android:ellipsize="end"/>
                 <TextView android:id="@+id/widget_author" android:layout_width="match_parent"
                     android:layout_height="wrap_content" android:text="点此打开播放器"
-                    android:textSize="13sp" android:textColor="#DEFFFFFF"
+                    android:layout_marginTop="3dp" android:includeFontPadding="false"
+                    android:textSize="12sp" android:textColor="#C9FFFCFA"
                     android:maxLines="1" android:ellipsize="end"/>
             </LinearLayout>
-            <LinearLayout android:layout_width="match_parent" android:layout_height="38dp"
-                android:layout_marginTop="6dp" android:orientation="horizontal" android:gravity="center_vertical">
+            <LinearLayout android:layout_width="match_parent" android:layout_height="42dp"
+                android:layout_marginTop="5dp" android:orientation="horizontal" android:gravity="center_vertical">
                 <ImageView android:id="@+id/widget_previous" android:layout_width="0dp"
-                    android:layout_weight="1" android:layout_height="match_parent" android:padding="8dp"
-                    android:contentDescription="上一首" android:src="@drawable/ic_widget_previous"/>
+                    android:layout_weight="1" android:layout_height="match_parent"
+                    android:paddingTop="9dp" android:paddingBottom="9dp"
+                    android:scaleType="fitCenter" android:contentDescription="上一首"
+                    android:src="@drawable/ic_widget_previous"/>
                 <ImageView android:id="@+id/widget_play" android:layout_width="0dp"
-                    android:layout_weight="1.25" android:layout_height="match_parent" android:padding="7dp"
-                    android:contentDescription="播放" android:src="@drawable/ic_widget_play"/>
+                    android:layout_weight="1" android:layout_height="match_parent"
+                    android:paddingTop="5dp" android:paddingBottom="5dp"
+                    android:scaleType="fitCenter" android:contentDescription="播放"
+                    android:src="@drawable/ic_widget_play"/>
                 <ImageView android:id="@+id/widget_next" android:layout_width="0dp"
-                    android:layout_weight="1" android:layout_height="match_parent" android:padding="8dp"
-                    android:contentDescription="下一首" android:src="@drawable/ic_widget_next"/>
+                    android:layout_weight="1" android:layout_height="match_parent"
+                    android:paddingTop="9dp" android:paddingBottom="9dp"
+                    android:scaleType="fitCenter" android:contentDescription="下一首"
+                    android:src="@drawable/ic_widget_next"/>
                 <ImageView android:id="@+id/widget_mode" android:layout_width="0dp"
-                    android:layout_weight="1" android:layout_height="match_parent" android:padding="8dp"
-                    android:contentDescription="播放方式" android:src="@drawable/ic_widget_repeat"/>
+                    android:layout_weight="1" android:layout_height="match_parent"
+                    android:paddingTop="11dp" android:paddingBottom="11dp"
+                    android:scaleType="fitCenter" android:contentDescription="播放方式"
+                    android:src="@drawable/ic_widget_repeat"/>
             </LinearLayout>
         </LinearLayout>
     </LinearLayout>
