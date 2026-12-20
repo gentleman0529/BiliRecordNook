@@ -52,15 +52,23 @@ class _MemoryPreferences implements SharedPreferencesAsync {
 class _IdlePlayer implements MusicPlayer {
   _IdlePlayer([this.now]);
   int toggleCount = 0;
+  Track? roamingSeed;
 
   @override
   final changed = ValueNotifier<int>(0);
   @override
-  final Track? now;
+  Track? now;
   @override
   int get quality => 30280;
   @override
-  bool get roaming => false;
+  bool get roaming => roamingSeed != null;
+  @override
+  Future<void> startRoaming(Track seed) async {
+    roamingSeed = seed;
+    now = seed;
+    changed.value++;
+  }
+
   @override
   bool get playing => false;
   @override
@@ -88,6 +96,52 @@ class _IdlePlayer implements MusicPlayer {
 }
 
 void main() {
+  testWidgets('漫游立即请求推荐，手动切歌复用请求，换歌单丢弃迟到的推荐', (tester) async {
+    final requests = <Completer<http.Response>>[];
+    final api = BiliClient(
+      client: MockClient((request) async {
+        if (!request.url.path.endsWith('/related')) {
+          return http.Response('', 404);
+        }
+        final reply = Completer<http.Response>();
+        requests.add(reply);
+        return reply.future;
+      }),
+    );
+    final library = MusicLibrary(_MemoryPreferences());
+    final player = MusicPlayer(api: api, library: library);
+    await player.startRoaming(track);
+    expect(requests, hasLength(1));
+    final skip = player.skipToNext();
+    requests.first.complete(
+      http.Response(
+        jsonEncode({
+          'code': 0,
+          'data': [
+            {'bvid': track.video, 'title': 'seed'},
+            {'bvid': 'BVnext', 'title': 'next'},
+            {'bvid': 'BVnext', 'title': 'duplicate'},
+          ],
+        }),
+        200,
+      ),
+    );
+    await skip;
+    expect(player.now?.video, 'BVnext');
+    expect(player.items, hasLength(2));
+    expect(requests, hasLength(2));
+    await player.playList([track]);
+    requests.last.complete(
+      http.Response(
+        '{"code":0,"data":[{"bvid":"BVlate","title":"late"}]}',
+        200,
+      ),
+    );
+    await tester.pump();
+    expect(player.roaming, isFalse);
+    expect(player.items.single.video, track.video);
+  });
+
   testWidgets('搜索显示收藏数，详情显示收藏数和可展开的 B 站评论', (tester) async {
     var commentRequests = 0;
     final api = BiliClient(
@@ -204,6 +258,76 @@ void main() {
       stays.key,
     ]);
   });
+  testWidgets('离线缓存菜单扫描去重、保存拖动顺序并批量移除', (tester) async {
+    final preferences = _MemoryPreferences();
+    final library = MusicLibrary(preferences);
+    final api = BiliClient(
+      client: MockClient((_) async => http.Response('', 404)),
+    );
+    final model = AppModel(_IdlePlayer(), library, api);
+    final messenger = tester.binding.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(platform, (call) async {
+      expect(call.method, 'scanLocalAudio');
+      return [
+        {
+          'uri': 'content://media/tree/music/document/a',
+          'title': '本地歌曲甲',
+          'bytes': 300,
+        },
+        {
+          'uri': 'content://media/tree/music/document/b',
+          'title': '本地歌曲乙',
+          'bytes': 400,
+        },
+      ];
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(platform, null));
+    await tester.pumpWidget(
+      MaterialApp(
+        home: LibraryTracks(model: model, list: LibraryList.downloads),
+      ),
+    );
+    for (var pass = 0; pass < 2; pass++) {
+      await tester.tap(find.byTooltip('离线缓存选项'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('扫描本地文件'));
+      await tester.pumpAndSettle();
+    }
+    expect(library.cached.map((item) => item.track.title), ['本地歌曲甲', '本地歌曲乙']);
+
+    await tester.tap(find.byTooltip('离线缓存选项'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('调整顺序'));
+    await tester.pumpAndSettle();
+    final handles = find.byType(ReorderableDragStartListener);
+    final from = tester.getCenter(handles.last);
+    final to = tester.getCenter(handles.first);
+    final drag = await tester.startGesture(from);
+    for (var step = 1; step <= 5; step++) {
+      await drag.moveTo(Offset.lerp(from, to, step / 5)!);
+      await tester.pump(const Duration(milliseconds: 50));
+    }
+    await drag.up();
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('保存'));
+    await tester.pumpAndSettle();
+    final reopened = MusicLibrary(preferences);
+    await reopened.initialize();
+    expect(reopened.cached.map((item) => item.track.title), ['本地歌曲乙', '本地歌曲甲']);
+
+    await tester.tap(find.byTooltip('离线缓存选项'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('批量删除'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('全选'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('删除所选'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('删除'));
+    await tester.pumpAndSettle();
+    expect(library.cached, isEmpty);
+  });
+
   testWidgets('加入音乐歌单时新歌排在最前，已有条目保留原顺序', (tester) async {
     const older = Track(video: 'older', title: '旧歌曲一');
     const oldest = Track(video: 'oldest', title: '旧歌曲二');
@@ -691,7 +815,39 @@ void main() {
     expect(events, ['play', 'detail']);
   });
 
-  testWidgets('保留同名最近播放入口并记住手动配色和明暗', (tester) async {
+  testWidgets('漫游卡片进入详情，切歌后再点卡片沿用当前漫游', (tester) async {
+    final library = MusicLibrary(_MemoryPreferences());
+    await library.import(const LibraryData(history: [track]));
+    final player = _IdlePlayer();
+    final model = AppModel(
+      player,
+      library,
+      BiliClient(client: MockClient((_) async => http.Response('', 404))),
+    );
+    await tester.pumpWidget(
+      MaterialApp(
+        home: LibraryScreen(model: model, onSearch: () => fail('意外进入搜索')),
+      ),
+    );
+    await tester.tap(find.text('漫游'));
+    await tester.pumpAndSettle();
+    expect(find.byType(NowPlaying), findsOneWidget);
+    expect(player.roamingSeed, track);
+    await tester.pageBack();
+    await tester.pumpAndSettle();
+    const next = Track(video: 'BVnext', title: '漫游第二首');
+    player.now = next;
+    player.changed.value++;
+    await tester.pump();
+    await tester.tap(find.text(next.title));
+    await tester.pumpAndSettle();
+    expect(find.byType(NowPlaying), findsOneWidget);
+    expect(player.now, next);
+    expect(player.roamingSeed, track);
+    expect(player.toggleCount, 0);
+  });
+
+  testWidgets('漫游卡片使用最近播放作为起点，并保留历史入口和手动主题', (tester) async {
     final settings = _MemoryPreferences();
     final library = MusicLibrary(settings);
     final player = _IdlePlayer();
@@ -702,8 +858,12 @@ void main() {
     await model.restore();
     await library.import(const LibraryData(history: [track]));
     await tester.pumpWidget(MusicApp(model: model));
-    expect(find.text('最近播放'), findsNWidgets(2));
-    expect(find.byTooltip('继续播放'), findsOneWidget);
+    expect(find.text('最近播放'), findsOneWidget);
+    expect(find.text('漫游'), findsOneWidget);
+    await tester.tap(find.byTooltip('开始漫游'));
+    await tester.pumpAndSettle();
+    expect(find.byType(NowPlaying), findsNothing);
+    expect(player.roamingSeed, track);
     expect(model.palette, MusicPalette.coral);
 
     await tester.tap(find.text('设置'));

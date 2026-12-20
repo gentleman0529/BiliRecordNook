@@ -40,9 +40,11 @@ Future<void> showTrackActions(
               ),
               ('next', Icons.queue_play_next_rounded, '下一首播放'),
               ('playlist', Icons.playlist_add_rounded, '加入歌单'),
-              ('parts', Icons.segment_rounded, '查看分 P'),
-              ('download', Icons.download_outlined, '缓存到本机'),
-              ('original', Icons.open_in_new_rounded, '打开原投稿'),
+              if (!track.isLocal) ...[
+                ('parts', Icons.segment_rounded, '查看分 P'),
+                ('download', Icons.download_outlined, '缓存到本机'),
+                ('original', Icons.open_in_new_rounded, '打开原投稿'),
+              ],
               if (onRemove != null)
                 ('remove', Icons.delete_outline_rounded, '移除这首歌'),
             ])
@@ -60,7 +62,7 @@ Future<void> showTrackActions(
   try {
     switch (selected) {
       case 'favorite':
-        final resolved = track.part.isEmpty
+        final resolved = track.part.isEmpty && !track.isLocal
             ? await model.api.resolve(track)
             : track;
         await model.library.toggleFavorite(resolved);
@@ -305,7 +307,7 @@ class _NowPlayingState extends State<NowPlaying> {
                                       color: colors.onSurfaceVariant,
                                     ),
                                   ),
-                                  if (track != null)
+                                  if (track != null && !track.isLocal)
                                     _FavoriteCount(
                                       key: ValueKey(track.video),
                                       track: track,
@@ -419,13 +421,13 @@ class _NowPlayingState extends State<NowPlaying> {
                               ),
                               onPressed: () => _showSleep(context, player),
                             ),
-                            ActionChip(
-                              avatar: const Icon(Icons.lyrics_outlined),
-                              label: const Text('歌词'),
-                              onPressed: track == null
-                                  ? null
-                                  : () => _showLyrics(context, model, track),
-                            ),
+                            if (track != null && !track.isLocal)
+                              ActionChip(
+                                avatar: const Icon(Icons.lyrics_outlined),
+                                label: const Text('歌词'),
+                                onPressed: () =>
+                                    _showLyrics(context, model, track),
+                              ),
                           ],
                         ),
                       ],
@@ -455,7 +457,7 @@ class _NowPlayingState extends State<NowPlaying> {
                                     controls,
                                   ],
                                 ),
-                              if (track != null) ...[
+                              if (track != null && !track.isLocal) ...[
                                 const SizedBox(height: 24),
                                 _CommentPreview(
                                   key: ValueKey(track.video),

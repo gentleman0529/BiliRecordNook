@@ -26,15 +26,35 @@ class MainActivity : AudioServiceActivity() {
                             method.argument<String>("author").orEmpty(),
                             method.argument<String>("art").orEmpty(),
                             method.argument<Boolean>("playing") ?: false,
+                            method.argument<Boolean>("spinning") ?: false,
                             method.argument<String>("mode").orEmpty()
                         )
                         result.success(null)
                     }
                     "importLibrary" -> openFile(false, null, result)
                     "exportLibrary" -> openFile(true, method.arguments as? String, result)
+                    "scanLocalAudio" -> openAudioFolder(result)
                     else -> result.notImplemented()
                 }
             }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun openAudioFolder(result: MethodChannel.Result) {
+        if (pendingFile != null) {
+            result.error("busy", "已有一个文件窗口打开", null)
+            return
+        }
+        pendingFile = result
+        try {
+            val picker = Intent(Intent.ACTION_OPEN_DOCUMENT_TREE)
+                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION)
+                .putExtra(Intent.EXTRA_LOCAL_ONLY, true)
+            startActivityForResult(picker, SCAN_AUDIO)
+        } catch (error: Exception) {
+            pendingFile = null
+            result.error("file", error.localizedMessage ?: "无法打开目录选择器", null)
+        }
     }
 
     @Suppress("DEPRECATION")
@@ -63,7 +83,7 @@ class MainActivity : AudioServiceActivity() {
     @Deprecated("Used by the Storage Access Framework callback")
     override fun onActivityResult(request: Int, status: Int, intent: Intent?) {
         super.onActivityResult(request, status, intent)
-        if (request != IMPORT && request != EXPORT) return
+        if (request != IMPORT && request != EXPORT && request != SCAN_AUDIO) return
         val result = pendingFile ?: return
         val text = exportData
         pendingFile = null
@@ -75,7 +95,10 @@ class MainActivity : AudioServiceActivity() {
         }
         files.execute {
             try {
-                val value: Any = if (request == EXPORT) {
+                val value: Any = if (request == SCAN_AUDIO) {
+                    contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                    scanLocalAudio(contentResolver, uri)
+                } else if (request == EXPORT) {
                     val output = contentResolver.openOutputStream(uri, "wt")
                         ?: throw IOException("无法写入所选位置")
                     output.bufferedWriter(Charsets.UTF_8).use { it.write(text.orEmpty()) }
@@ -112,5 +135,6 @@ class MainActivity : AudioServiceActivity() {
     companion object {
         private const val IMPORT = 381
         private const val EXPORT = 382
+        private const val SCAN_AUDIO = 383
     }
 }

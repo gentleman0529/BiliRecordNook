@@ -29,9 +29,12 @@ class MusicPlayer extends BaseAudioHandler {
   MusicPlayer({required this.api, required this.library}) {
     _audio.playbackEventStream.listen((_) => _publishPlayback());
     _audio.playerStateStream.listen((state) {
-      if (state.playing != _lastPlaying) {
+      final playingChanged = state.playing != _lastPlaying;
+      if (playingChanged) {
         _lastPlaying = state.playing;
         _publishPlayback();
+      }
+      if (playingChanged || _widgetSpinning != _lastWidgetSpinning) {
         _publishWidget();
       }
       if (state.processingState == ProcessingState.completed && !loading) {
@@ -52,12 +55,14 @@ class MusicPlayer extends BaseAudioHandler {
   var _requestNumber = 0;
   var _installedSource = 0;
   var _lastPlaying = false;
+  var _lastWidgetSpinning = false;
   var _desiredPlaying = false;
   var _completing = false;
   Timer? _sleepTimer;
   DateTime? sleepUntil;
   bool loading = false;
   bool roaming = false;
+  Future<void>? _recommendations;
   Track? now;
   String? error;
   int actualQuality = 0;
@@ -86,6 +91,7 @@ class MusicPlayer extends BaseAudioHandler {
   }
 
   void restoreQueue() {
+    _recommendations = null;
     _items = List.of(library.data.queue);
     _backStack.clear();
     _forwardStack.clear();
@@ -112,11 +118,27 @@ class MusicPlayer extends BaseAudioHandler {
 
   void setRoaming(bool value) {
     roaming = value;
+    if (value) {
+      _prefetchRelated();
+    } else {
+      _recommendations = null;
+    }
     _announce();
+  }
+
+  Future<void> startRoaming(Track seed) async {
+    roaming = true;
+    if (mode == PlayMode.repeat) _persist(changeMode(PlayMode.sequence));
+    await _replaceQueue([seed]);
   }
 
   Future<void> playList(List<Track> tracks, {int? start}) async {
     if (tracks.isEmpty) return;
+    roaming = false;
+    await _replaceQueue(tracks, start: start);
+  }
+
+  Future<void> _replaceQueue(List<Track> tracks, {int? start}) async {
     _items = List.of(tracks);
     _backStack.clear();
     _forwardStack.clear();
@@ -188,17 +210,22 @@ class MusicPlayer extends BaseAudioHandler {
     error = null;
     _desiredPlaying = true;
     now = track;
+    _recommendations = null;
+    _prefetchRelated();
     mediaItem.add(_asMediaItem(track));
     _announce();
     _publishWidget();
     try {
       await _audio.pause();
       var cached = library.localFile(track);
-      final resolved = cached?.track ?? await api.resolve(track);
+      final resolved =
+          cached?.track ?? (track.isLocal ? track : await api.resolve(track));
       if (request != _requestNumber) return;
       cached ??= library.localFile(resolved);
       final path = cached?.path;
-      final audio = path != null
+      final audio = resolved.isLocal
+          ? (Uri.parse(resolved.video), 0)
+          : path != null
           ? (Uri.file(path), cached!.quality)
           : await api.audio(resolved, quality: quality);
       if (request != _requestNumber) return;
@@ -208,7 +235,9 @@ class MusicPlayer extends BaseAudioHandler {
             .setAudioSource(
               AudioSource.uri(
                 audio.$1,
-                headers: path == null ? api.audioHeaders : null,
+                headers: path == null && !resolved.isLocal
+                    ? api.audioHeaders
+                    : null,
               ),
             )
             .timeout(const Duration(seconds: 22));
@@ -298,9 +327,67 @@ class MusicPlayer extends BaseAudioHandler {
   Future<void> seek(Duration position) =>
       loading ? Future<void>.value() : _audio.seek(position);
 
+  bool _needsRelated({int remaining = 1}) {
+    final seed = now;
+    if (!roaming || seed == null || seed.isLocal || _items.isEmpty) {
+      return false;
+    }
+    if (mode != PlayMode.shuffle) {
+      return _items.length - 1 - _currentIndex <= remaining;
+    }
+    return _forwardStack.isEmpty &&
+        _shuffle.remaining(_items, seed, library.sourceKey) <= remaining;
+  }
+
+  void _prefetchRelated() {
+    if (_recommendations != null || !_needsRelated()) return;
+    final seed = now!;
+    late final Future<void> pending;
+    pending = api
+        .related(seed)
+        .then<void>((related) {
+          if (_recommendations != pending || !roaming) return;
+          final seen = _items.map((item) => item.video).toSet();
+          final fresh = related
+              .where((item) => seen.add(item.video))
+              .take(6)
+              .toList();
+          if (fresh.isEmpty) return;
+          _items.addAll(fresh);
+          _queueChanged();
+        })
+        .onError<Exception>((_, _) {
+          // A failed prefetch must not interrupt the current audio.
+        })
+        .whenComplete(() {
+          if (_recommendations == pending) _recommendations = null;
+        });
+    _recommendations = pending;
+  }
+
   @override
-  Future<void> skipToNext() async {
+  Future<void> skipToNext() => _advance(automatic: false);
+
+  Future<void> _advance({required bool automatic}) async {
     if (_items.isEmpty) return;
+    if (_needsRelated(remaining: 0)) {
+      final request = _requestNumber;
+      final wasPlaying = _desiredPlaying;
+      _prefetchRelated();
+      await _recommendations;
+      if (request != _requestNumber ||
+          _items.isEmpty ||
+          ((automatic || wasPlaying) && !_desiredPlaying)) {
+        return;
+      }
+      if (roaming && _items.length == 1) {
+        if (automatic) await pause();
+        if (request != _requestNumber) return;
+        error = '暂时没有新的漫游推荐，点下一首重试';
+        _announce();
+        return;
+      }
+    }
     if (mode == PlayMode.shuffle) {
       while (_forwardStack.isNotEmpty) {
         final key = _forwardStack.removeLast();
@@ -350,18 +437,7 @@ class MusicPlayer extends BaseAudioHandler {
         if (request == _requestNumber && _desiredPlaying) _beginAudio(request);
         return;
       }
-      if (roaming && now != null && _currentIndex >= _items.length - 2) {
-        try {
-          final related = await api.related(now!);
-          if (request != _requestNumber || !_desiredPlaying) return;
-          final seen = _items.map((item) => item.video).toSet();
-          _items.addAll(related.where((item) => seen.add(item.video)).take(6));
-          _queueChanged();
-        } on Exception {
-          // Continue the queue if related recommendations are unavailable.
-        }
-      }
-      if (request == _requestNumber && _desiredPlaying) await skipToNext();
+      await _advance(automatic: true);
     } finally {
       _completing = false;
     }
@@ -380,6 +456,7 @@ class MusicPlayer extends BaseAudioHandler {
   }
 
   Future<void> download(Track track) async {
+    if (track.isLocal) return;
     if (downloading(track)) return;
     _downloading[track.key] = track;
     _announce();
@@ -427,6 +504,7 @@ class MusicPlayer extends BaseAudioHandler {
 
   @override
   Future<void> stop() async {
+    _recommendations = null;
     _desiredPlaying = false;
     _requestNumber++;
     loading = false;
@@ -489,7 +567,15 @@ class MusicPlayer extends BaseAudioHandler {
     _announce();
   }
 
-  void _publishWidget() => unawaited(_sendWidget());
+  bool get _widgetSpinning =>
+      !loading &&
+      _audio.playing &&
+      _audio.processingState == ProcessingState.ready;
+
+  void _publishWidget() {
+    _lastWidgetSpinning = _widgetSpinning;
+    unawaited(_sendWidget());
+  }
 
   Future<void> _sendWidget() async {
     if (defaultTargetPlatform != TargetPlatform.android) return;
@@ -499,6 +585,7 @@ class MusicPlayer extends BaseAudioHandler {
         'author': now?.author ?? '点此打开播放器',
         'art': now?.cover ?? '',
         'playing': playing,
+        'spinning': _lastWidgetSpinning,
         'mode': mode.label,
       });
     } on PlatformException {

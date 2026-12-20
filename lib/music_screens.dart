@@ -144,9 +144,13 @@ Future<void> openTrack(
   if (model.player.now?.matches(track) != true) {
     unawaited(model.player.playTrack(track));
   }
-  await Navigator.of(context)
-      .push<void>(MaterialPageRoute(builder: (_) => NowPlaying(model: model)));
+  await _showNowPlaying(context, model);
 }
+
+Future<void> _showNowPlaying(BuildContext context, AppModel model) =>
+    Navigator.of(
+      context,
+    ).push<void>(MaterialPageRoute(builder: (_) => NowPlaying(model: model)));
 
 Future<String?> textPrompt(
   BuildContext context,
@@ -311,6 +315,24 @@ class LibraryScreen extends StatelessWidget {
       final library = model.library;
       final data = library.data;
       final colors = Theme.of(context).colorScheme;
+      final seed = data.history
+          .followedBy(data.favorites)
+          .followedBy(data.playlists.expand((playlist) => playlist.tracks))
+          .where((track) => !track.isLocal)
+          .firstOrNull;
+      final player = model.player;
+      void enterRoaming({required bool details}) {
+        if (player.roaming && player.now != null) {
+          if (!details && !player.playing) unawaited(player.play());
+        } else if (seed != null) {
+          unawaited(player.startRoaming(seed));
+        } else {
+          onSearch();
+          return;
+        }
+        if (details) unawaited(_showNowPlaying(context, model));
+      }
+
       return ListView(
         padding: const EdgeInsets.fromLTRB(16, 4, 16, 24),
         children: [
@@ -319,28 +341,48 @@ class LibraryScreen extends StatelessWidget {
               leading: const Icon(Icons.error_outline),
               title: Text(library.loadError!),
             ),
-          if (data.history.isNotEmpty)
-            Card.filled(
-              color: colors.secondaryContainer,
-              margin: const EdgeInsets.only(bottom: 16),
-              clipBehavior: Clip.antiAlias,
-              child: ListTile(
-                contentPadding: const EdgeInsets.all(12),
-                leading: Cover(track: data.history.first, size: 60),
-                title: const Text(_recentlyPlayed),
-                subtitle: Text(
-                  data.history.first.title,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                ),
-                trailing: IconButton.filled(
-                  tooltip: '继续播放',
-                  onPressed: () => model.player.playTrack(data.history.first),
-                  icon: const Icon(Icons.play_arrow_rounded),
-                ),
-                onTap: () => openTrack(context, model, data.history.first),
-              ),
+          Card.filled(
+            color: colors.secondaryContainer,
+            margin: const EdgeInsets.only(bottom: 16),
+            clipBehavior: Clip.antiAlias,
+            child: ListenableBuilder(
+              listenable: player.changed,
+              builder: (context, _) {
+                final current = player.roaming ? player.now : null;
+                final song = current ?? seed;
+                return ListTile(
+                  contentPadding: const EdgeInsets.all(12),
+                  leading: song == null
+                      ? const SizedBox(
+                          width: 60,
+                          height: 60,
+                          child: Icon(Icons.explore_outlined, size: 32),
+                        )
+                      : Cover(track: song, size: 60),
+                  title: const Text('漫游'),
+                  subtitle: Text(
+                    song?.title ?? '先找一首歌作为起点',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                  trailing: IconButton.filled(
+                    tooltip: song == null
+                        ? '搜索起点歌曲'
+                        : current == null
+                        ? '开始漫游'
+                        : '继续漫游',
+                    onPressed: () => enterRoaming(details: false),
+                    icon: Icon(
+                      song == null
+                          ? Icons.search_rounded
+                          : Icons.play_arrow_rounded,
+                    ),
+                  ),
+                  onTap: () => enterRoaming(details: true),
+                );
+              },
             ),
+          ),
           Card(
             margin: EdgeInsets.zero,
             elevation: 0,
@@ -477,6 +519,7 @@ class _LibraryTracksState extends State<LibraryTracks> {
             .where((entry) => entry.id == widget.id)
             .firstOrNull;
         final favorites = widget.list == LibraryList.favorites;
+        final downloads = widget.list == LibraryList.downloads;
         final canTransfer = favorites || playlist != null;
         final (title, tracks) = switch (widget.list) {
           LibraryList.favorites => ('我喜欢的音乐', data.favorites),
@@ -505,13 +548,14 @@ class _LibraryTracksState extends State<LibraryTracks> {
                 : null,
             actions: selection
                 ? [
-                    IconButton(
-                      tooltip: '同音源设置',
-                      onPressed: selected.length == 1 || selected.length == 2
-                          ? () => _editSources(tracks)
-                          : null,
-                      icon: const Icon(Icons.link_rounded),
-                    ),
+                    if (!downloads)
+                      IconButton(
+                        tooltip: '同音源设置',
+                        onPressed: selected.length == 1 || selected.length == 2
+                            ? () => _editSources(tracks)
+                            : null,
+                        icon: const Icon(Icons.link_rounded),
+                      ),
                     IconButton(
                       tooltip: '全选',
                       onPressed: () => setState(() {
@@ -540,36 +584,48 @@ class _LibraryTracksState extends State<LibraryTracks> {
                             ),
                       icon: const Icon(Icons.playlist_add_rounded),
                     ),
-                    IconButton(
-                      tooltip: '缓存所选',
-                      onPressed: selected.isEmpty
-                          ? null
-                          : () async {
-                              final requested = tracks.where(
-                                (track) => selected.contains(track.key),
-                              );
-                              var count = 0;
-                              for (final track in requested) {
-                                if (library.localFile(track) != null) continue;
-                                try {
-                                  await model.player.download(track);
-                                  count++;
-                                } catch (error) {
-                                  if (context.mounted) {
-                                    message(
-                                      context,
-                                      '已缓存 $count 首，随后失败：$error',
-                                    );
+                    if (!downloads)
+                      IconButton(
+                        tooltip: '缓存所选',
+                        onPressed: selected.isEmpty
+                            ? null
+                            : () async {
+                                final requested = tracks.where(
+                                  (track) => selected.contains(track.key),
+                                );
+                                var count = 0;
+                                for (final track in requested) {
+                                  if (track.isLocal ||
+                                      library.localFile(track) != null) {
+                                    continue;
                                   }
-                                  return;
+                                  try {
+                                    await model.player.download(track);
+                                    count++;
+                                  } catch (error) {
+                                    if (context.mounted) {
+                                      message(
+                                        context,
+                                        '已缓存 $count 首，随后失败：$error',
+                                      );
+                                    }
+                                    return;
+                                  }
                                 }
-                              }
-                              if (context.mounted) {
-                                message(context, '已缓存 $count 首');
-                              }
-                            },
-                      icon: const Icon(Icons.download_rounded),
-                    ),
+                                if (context.mounted) {
+                                  message(context, '已缓存 $count 首');
+                                }
+                              },
+                        icon: const Icon(Icons.download_rounded),
+                      ),
+                    if (downloads)
+                      IconButton(
+                        tooltip: '删除所选',
+                        onPressed: selected.isEmpty
+                            ? null
+                            : () => _removeSelected(context, null),
+                        icon: const Icon(Icons.delete_outline_rounded),
+                      ),
                     if (canTransfer)
                       PopupMenuButton<String>(
                         tooltip: '歌单选项',
@@ -610,6 +666,7 @@ class _LibraryTracksState extends State<LibraryTracks> {
                       ),
                   ]
                 : [
+                    if (downloads) _offlineMenu(context, tracks),
                     if (canTransfer)
                       PopupMenuButton<String>(
                         tooltip: '歌单选项',
@@ -638,8 +695,16 @@ class _LibraryTracksState extends State<LibraryTracks> {
                           } else if (action == 'order') {
                             await Navigator.of(context).push<void>(
                               MaterialPageRoute(
-                                builder: (_) =>
-                                    _ReorderPlaylist(model, playlist),
+                                builder: (_) => _ReorderTracks(
+                                  playlist.tracks,
+                                  (ordered) => library.savePlaylist(
+                                    NamedPlaylist(
+                                      playlist.id,
+                                      playlist.name,
+                                      ordered,
+                                    ),
+                                  ),
+                                ),
                               ),
                             );
                           } else {
@@ -836,16 +901,83 @@ class _LibraryTracksState extends State<LibraryTracks> {
     if (mounted) message(context, '已关联为同一音源');
   }
 
+  PopupMenuButton<String> _offlineMenu(
+    BuildContext context,
+    List<Track> tracks,
+  ) => PopupMenuButton<String>(
+    tooltip: '离线缓存选项',
+    itemBuilder: (_) => [
+      PopupMenuItem(
+        value: 'delete',
+        enabled: tracks.isNotEmpty,
+        child: const Text('批量删除'),
+      ),
+      const PopupMenuItem(value: 'scan', child: Text('扫描本地文件')),
+      PopupMenuItem(
+        value: 'order',
+        enabled: tracks.length > 1,
+        child: const Text('调整顺序'),
+      ),
+    ],
+    onSelected: (action) async {
+      switch (action) {
+        case 'delete':
+          setState(() => selection = true);
+        case 'scan':
+          await _scanAudio(context);
+        case 'order':
+          await Navigator.of(context).push<void>(
+            MaterialPageRoute(
+              builder: (_) =>
+                  _ReorderTracks(tracks, model.library.reorderCache),
+            ),
+          );
+      }
+    },
+  );
+
+  Future<void> _scanAudio(BuildContext context) async {
+    final library = model.library;
+    try {
+      final scanned = await platform.invokeListMethod<Object?>(
+        'scanLocalAudio',
+      );
+      if (scanned == null) return;
+      final found = <LocalAudio>[];
+      for (final item in scanned.map(object)) {
+        final uri = Uri.tryParse(string(item['uri']));
+        if (uri == null || uri.scheme != 'content') continue;
+        final path = uri.toString();
+        final track = Track(video: path, title: string(item['title']));
+        found.add(LocalAudio(track, path, 0, number(item['bytes'])));
+      }
+      final added = await library.addScannedAudio(found);
+      if (context.mounted) {
+        message(
+          context,
+          found.isEmpty ? '所选目录没有找到音频' : '已扫描 ${found.length} 个音频，新增 $added 首',
+        );
+      }
+    } catch (error) {
+      if (context.mounted) message(context, '扫描失败：$error');
+    }
+  }
+
   Future<void> _removeSelected(
     BuildContext context,
     NamedPlaylist? playlist,
   ) async {
     final keys = Set.of(selected);
+    final downloads = widget.list == LibraryList.downloads;
     final accept = await showDialog<bool>(
       context: context,
       builder: (dialog) => AlertDialog(
-        title: const Text('移除所选歌曲'),
-        content: Text('移除已选的 ${keys.length} 首歌曲？'),
+        title: Text(downloads ? '批量删除缓存' : '移除所选歌曲'),
+        content: Text(
+          downloads
+              ? '从离线缓存移除所选的 ${keys.length} 首？本地扫描导入的原文件会保留。'
+              : '移除已选的 ${keys.length} 首歌曲？',
+        ),
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(dialog),
@@ -853,14 +985,20 @@ class _LibraryTracksState extends State<LibraryTracks> {
           ),
           FilledButton(
             onPressed: () => Navigator.pop(dialog, true),
-            child: const Text('移除'),
+            child: Text(downloads ? '删除' : '移除'),
           ),
         ],
       ),
     );
     if (!mounted || accept != true) return;
     final library = model.library;
-    if (playlist == null) {
+    if (downloads) {
+      try {
+        await library.removeCachedTracks(keys);
+      } catch (error) {
+        if (context.mounted) message(context, '无法完整删除缓存：$error');
+      }
+    } else if (playlist == null) {
       await library.update(
         favorites: library.data.favorites
             .where((item) => !keys.contains(item.key))
@@ -888,16 +1026,16 @@ class _LibraryTracksState extends State<LibraryTracks> {
   }
 }
 
-class _ReorderPlaylist extends StatefulWidget {
-  const _ReorderPlaylist(this.model, this.playlist);
-  final AppModel model;
-  final NamedPlaylist playlist;
+class _ReorderTracks extends StatefulWidget {
+  const _ReorderTracks(this.tracks, this.onSave);
+  final List<Track> tracks;
+  final Future<void> Function(List<Track>) onSave;
   @override
-  State<_ReorderPlaylist> createState() => _ReorderPlaylistState();
+  State<_ReorderTracks> createState() => _ReorderTracksState();
 }
 
-class _ReorderPlaylistState extends State<_ReorderPlaylist> {
-  late final tracks = List.of(widget.playlist.tracks);
+class _ReorderTracksState extends State<_ReorderTracks> {
+  late final tracks = List.of(widget.tracks);
   @override
   Widget build(BuildContext context) => Scaffold(
     appBar: AppBar(
@@ -905,16 +1043,19 @@ class _ReorderPlaylistState extends State<_ReorderPlaylist> {
       actions: [
         TextButton(
           onPressed: () async {
-            await widget.model.library.savePlaylist(
-              NamedPlaylist(widget.playlist.id, widget.playlist.name, tracks),
-            );
-            if (context.mounted) Navigator.pop(context);
+            try {
+              await widget.onSave(tracks);
+              if (context.mounted) Navigator.pop(context);
+            } catch (error) {
+              if (context.mounted) message(context, '调整顺序失败：$error');
+            }
           },
           child: const Text('保存'),
         ),
       ],
     ),
     body: ReorderableListView.builder(
+      buildDefaultDragHandles: false,
       itemCount: tracks.length,
       onReorderItem: (from, to) =>
           setState(() => tracks.insert(to, tracks.removeAt(from))),
@@ -928,7 +1069,10 @@ class _ReorderPlaylistState extends State<_ReorderPlaylist> {
             overflow: TextOverflow.ellipsis,
           ),
           subtitle: Text(track.author),
-          trailing: const Icon(Icons.drag_handle_rounded),
+          trailing: ReorderableDragStartListener(
+            index: index,
+            child: const Icon(Icons.drag_handle_rounded),
+          ),
         );
       },
     ),
@@ -1320,6 +1464,7 @@ class MiniPlayer extends StatelessWidget {
 }
 
 Future<void> launchOriginal(Track track) async {
+  if (track.isLocal) return;
   final video = track.video;
   if (video.isEmpty) return;
   await launchUrl(

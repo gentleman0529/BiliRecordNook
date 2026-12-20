@@ -37,7 +37,8 @@ class LocalAudio {
   final int quality;
   final int bytes;
   final bool isDefaultPart;
-  String? get availablePath => File(path).existsSync() ? path : null;
+  bool get isLocal => path.startsWith('content://');
+  String? get availablePath => isLocal || File(path).existsSync() ? path : null;
   Map<String, Object?> toJson() => {
     'track': track,
     'path': path,
@@ -367,26 +368,70 @@ class MusicLibrary extends ChangeNotifier {
             isDefaultPart: true,
           )
         : file;
-    _cached = [
+    await _saveCache([
       entry,
       ..._cached.where((item) => item.track.key != file.track.key),
-    ];
-    final encoded = jsonEncode(_cached);
-    notifyListeners();
-    await _write(() => preferences.setString(_cacheKey, encoded));
+    ]);
     if (previous != null &&
         previous.path != file.path &&
+        !previous.isLocal &&
         previous.availablePath != null) {
       await File(previous.path).delete();
     }
   }
 
-  Future<void> removeFile(LocalAudio file) async {
-    _cached = _cached.where((item) => item.path != file.path).toList();
-    final encoded = jsonEncode(_cached);
+  Future<int> addScannedAudio(List<LocalAudio> found) async {
+    final known = _cached.map((item) => item.path).toSet();
+    final added = found.where((item) => known.add(item.path)).toList();
+    if (added.isNotEmpty) await _saveCache([...added, ..._cached]);
+    return added.length;
+  }
+
+  Future<void> reorderCache(List<Track> ordered) async {
+    final byKey = {for (final item in _cached) item.track.key: item};
+    final reordered = <LocalAudio>[];
+    for (final track in ordered) {
+      if (byKey.remove(track.key) case final item?) reordered.add(item);
+    }
+    await _saveCache([...byKey.values, ...reordered]);
+  }
+
+  Future<void> removeFile(LocalAudio file) =>
+      removeCachedTracks({file.track.key});
+
+  Future<void> removeCachedTracks(Set<String> keys) async {
+    final candidates = _cached
+        .where((item) => keys.contains(item.track.key))
+        .toList();
+    final removed = <LocalAudio>{};
+    FileSystemException? failure;
+    for (final item in candidates) {
+      try {
+        if (!item.isLocal && item.availablePath != null) {
+          await File(item.path).delete();
+        }
+      } on FileSystemException catch (error) {
+        if (item.availablePath != null) {
+          failure ??= error;
+          continue;
+        }
+      }
+      removed.add(item);
+    }
+    if (removed.isNotEmpty) {
+      await _saveCache(
+        _cached.where((item) => !removed.contains(item)).toList(),
+      );
+    }
+    if (failure != null) throw failure;
+  }
+
+  Future<void> _saveCache(List<LocalAudio> files) {
+    _cached = files;
+    final encoded = jsonEncode(files);
+    final saved = _write(() => preferences.setString(_cacheKey, encoded));
     notifyListeners();
-    await _write(() => preferences.setString(_cacheKey, encoded));
-    if (file.availablePath != null) await File(file.path).delete();
+    return saved;
   }
 
   Future<void> import(LibraryData backup) => update(

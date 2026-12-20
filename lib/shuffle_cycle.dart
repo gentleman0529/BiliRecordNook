@@ -11,6 +11,19 @@ class ShuffleCycle {
 
   void reset() => _heard.clear();
 
+  int remaining(
+    List<Track> tracks,
+    Track current,
+    String Function(Track) sourceKey,
+  ) {
+    final currentKey = sourceKey(current);
+    return tracks
+        .map(sourceKey)
+        .where((key) => key != currentKey && !_heard.contains(key))
+        .toSet()
+        .length;
+  }
+
   int choose(
     List<Track> tracks, {
     int current = -1,

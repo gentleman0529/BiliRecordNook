@@ -20,6 +20,7 @@ import android.os.Looper
 import android.support.v4.media.MediaBrowserCompat
 import android.support.v4.media.session.MediaControllerCompat
 import android.view.KeyEvent
+import android.view.View
 import android.widget.RemoteViews
 import com.ryanheise.audioservice.AudioService
 import com.ryanheise.audioservice.MediaButtonReceiver
@@ -75,10 +76,14 @@ class PlaybackWidget : AppWidgetProvider() {
         @Volatile private var pendingArt = ""
         @Volatile private var artwork: Artwork? = null
 
-        fun save(context: Context, title: String, author: String, url: String, playing: Boolean, mode: String) {
+        fun save(
+            context: Context, title: String, author: String, url: String,
+            playing: Boolean, spinning: Boolean, mode: String
+        ) {
             val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
             prefs.edit().putString("title", title).putString("author", author)
                 .putString("url", url).putBoolean("playing", playing)
+                .putBoolean("spinning", spinning)
                 .putString("mode", mode).apply()
             render(context)
             fetchCover(context)
@@ -200,10 +205,16 @@ class PlaybackWidget : AppWidgetProvider() {
             views.setContentDescription(R.id.widget_mode, mode)
             val currentArtwork = artwork?.takeIf { it.url == selectedUrl }
             views.setInt(R.id.widget_tint, "setBackgroundColor", currentArtwork?.tint ?: Color.TRANSPARENT)
-            if (currentArtwork != null) {
-                views.setImageViewBitmap(R.id.widget_cover, currentArtwork.vinyl)
+            val spinning = prefs.getBoolean("spinning", false)
+            views.removeAllViews(R.id.widget_rotation)
+            views.setViewVisibility(R.id.widget_cover, if (spinning) View.INVISIBLE else View.VISIBLE)
+            if (spinning) {
+                val record = RemoteViews(context.packageName, R.layout.widget_spinning_record)
+                setCover(record, R.id.widget_spinning_cover, currentArtwork)
+                record.setDisplayedChild(R.id.widget_record_flipper, 0)
+                views.addView(R.id.widget_rotation, record)
             } else {
-                views.setImageViewResource(R.id.widget_cover, R.drawable.ic_widget_vinyl)
+                setCover(views, R.id.widget_cover, currentArtwork)
             }
             val open = Intent(context, MainActivity::class.java)
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
@@ -216,6 +227,14 @@ class PlaybackWidget : AppWidgetProvider() {
                 context, 4, Intent(context, PlaybackWidget::class.java).setAction(CYCLE), flags
             ))
             manager.updateAppWidget(component, views)
+        }
+
+        private fun setCover(views: RemoteViews, viewId: Int, artwork: Artwork?) {
+            if (artwork != null) {
+                views.setImageViewBitmap(viewId, artwork.vinyl)
+            } else {
+                views.setImageViewResource(viewId, R.drawable.ic_widget_vinyl)
+            }
         }
 
         private fun key(context: Context, code: Int): PendingIntent {

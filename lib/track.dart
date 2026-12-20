@@ -41,6 +41,7 @@ class Track {
   final int? favoriteCount;
 
   String get key => part.isEmpty ? video : '$video/$part';
+  bool get isLocal => video.startsWith('content://');
   bool matches(Track other) =>
       video == other.video &&
       (part.isEmpty || other.part.isEmpty || part == other.part);
