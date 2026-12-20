@@ -16,10 +16,13 @@ import android.graphics.BitmapShader
 import android.graphics.Matrix
 import android.graphics.Shader
 import android.graphics.SweepGradient
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.support.v4.media.MediaBrowserCompat
 import android.support.v4.media.session.MediaControllerCompat
+import android.util.SizeF
+import android.util.TypedValue
 import android.view.KeyEvent
 import android.view.View
 import android.widget.RemoteViews
@@ -248,7 +251,30 @@ class PlaybackWidget : AppWidgetProvider() {
             views.setOnClickPendingIntent(R.id.widget_mode, PendingIntent.getBroadcast(
                 context, 4, Intent(context, PlaybackWidget::class.java).setAction(CYCLE), flags
             ))
-            manager.updateAppWidget(component, views)
+            val responsive = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                // The launcher chooses a fitting layout each time the widget is resized.
+                fun scaled(scale: Float) = RemoteViews(views).apply {
+                    fun pixels(dp: Int) = (dp * scale * context.resources.displayMetrics.density + 0.5f).toInt()
+                    setViewPadding(R.id.widget_content, pixels(12), 0, pixels(12), 0)
+                    setTextViewTextSize(R.id.widget_title, TypedValue.COMPLEX_UNIT_SP, 17f * scale)
+                    setTextViewTextSize(R.id.widget_author, TypedValue.COMPLEX_UNIT_SP, 12f * scale)
+                    setViewLayoutHeight(R.id.widget_controls, 42f * scale, TypedValue.COMPLEX_UNIT_DIP)
+                    setViewLayoutMargin(R.id.widget_controls, RemoteViews.MARGIN_TOP, 5f * scale, TypedValue.COMPLEX_UNIT_DIP)
+                    fun padButton(id: Int, dp: Int) = setViewPadding(id, 0, pixels(dp), 0, pixels(dp))
+                    padButton(R.id.widget_previous, 9)
+                    padButton(R.id.widget_play, 5)
+                    padButton(R.id.widget_next, 9)
+                    padButton(R.id.widget_mode, 11)
+                }
+                RemoteViews(mapOf(
+                    SizeF(210f, 96f) to views,
+                    SizeF(275f, 112f) to scaled(1.1f),
+                    SizeF(300f, 122f) to scaled(1.2f),
+                    SizeF(325f, 132f) to scaled(1.3f),
+                    SizeF(345f, 142f) to scaled(1.38f)
+                ))
+            } else views
+            manager.updateAppWidget(component, responsive)
         }
 
         private fun setCover(views: RemoteViews, viewId: Int, artwork: Artwork?) {
