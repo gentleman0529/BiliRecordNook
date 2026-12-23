@@ -812,10 +812,23 @@ class _LibraryTracksState extends State<LibraryTracks> {
                     selected: selection ? selected.contains(track.key) : null,
                     onPlay: selection
                         ? toggle
-                        : () => model.player.playTrack(track),
+                        : () => model.player.playFromList(
+                            tracks,
+                            index,
+                            details: false,
+                          ),
                     onDetails: selection
                         ? toggle
-                        : () => openTrack(context, model, track),
+                        : () {
+                            unawaited(
+                              model.player.playFromList(
+                                tracks,
+                                index,
+                                details: true,
+                              ),
+                            );
+                            unawaited(_showNowPlaying(context, model));
+                          },
                     onLongPress: toggle,
                     onActions: () => showTrackActions(
                       context,

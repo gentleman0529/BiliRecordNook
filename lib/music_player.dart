@@ -138,12 +138,33 @@ class MusicPlayer extends BaseAudioHandler {
     await _replaceQueue(tracks, start: start);
   }
 
-  Future<void> _replaceQueue(List<Track> tracks, {int? start}) async {
+  Future<void> playFromList(
+    List<Track> tracks,
+    int index, {
+    required bool details,
+  }) async {
+    final current = now;
+    if (!details || current == null || !current.matches(tracks[index])) {
+      return playList(tracks, start: index);
+    }
+    // Opening the current song changes the queue without seeking or resuming.
+    roaming = false;
+    final queueTracks = List.of(tracks);
+    queueTracks[index] = current;
+    _resetQueue(queueTracks);
+  }
+
+  void _resetQueue(List<Track> tracks) {
+    _recommendations = null;
     _items = List.of(tracks);
     _backStack.clear();
     _forwardStack.clear();
     _shuffle.reset();
     _queueChanged();
+  }
+
+  Future<void> _replaceQueue(List<Track> tracks, {int? start}) async {
+    _resetQueue(tracks);
     await _open(
       _items[start ?? (mode == PlayMode.shuffle ? _shuffleIndex(-1) : 0)],
     );
@@ -375,6 +396,7 @@ class MusicPlayer extends BaseAudioHandler {
       final wasPlaying = _desiredPlaying;
       _prefetchRelated();
       await _recommendations;
+      if (!roaming) return;
       if (request != _requestNumber ||
           _items.isEmpty ||
           ((automatic || wasPlaying) && !_desiredPlaying)) {

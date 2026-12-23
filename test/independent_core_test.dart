@@ -96,6 +96,57 @@ class _IdlePlayer implements MusicPlayer {
 }
 
 void main() {
+  testWidgets('收藏单曲和详情接管漫游队列，下一首只在收藏内播放', (tester) async {
+    const other = Track(video: 'BVother', part: '123', title: '收藏第二首');
+    final library = MusicLibrary(_MemoryPreferences());
+    await library.import(const LibraryData(favorites: [track, other]));
+    final pending = Completer<http.Response>();
+    var requests = 0;
+    final api = BiliClient(
+      client: MockClient((request) async {
+        if (request.url.path.endsWith('/related')) {
+          requests++;
+          return pending.future;
+        }
+        return http.Response('', 404);
+      }),
+    );
+    final player = MusicPlayer(api: api, library: library);
+    final model = AppModel(player, library, api);
+    await player.startRoaming(track);
+    await tester.pumpWidget(
+      MaterialApp(
+        home: LibraryTracks(model: model, list: LibraryList.favorites),
+      ),
+    );
+    final rows = find.byType(SongRow);
+    tester.widget<SongRow>(rows.last).onPlay();
+    await tester.pumpAndSettle();
+    expect(player.roaming, isFalse);
+    expect(player.now, other);
+    expect(player.items, [track, other]);
+    await player.skipToNext();
+    expect(player.now, track);
+    expect(requests, 1);
+
+    await player.startRoaming(track);
+    await tester.pumpAndSettle();
+    tester.widget<SongRow>(rows.first).onDetails();
+    pending.complete(
+      http.Response(
+        '{"code":0,"data":[{"bvid":"BVlate","title":"late"}]}',
+        200,
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.byType(NowPlaying), findsOneWidget);
+    expect(player.roaming, isFalse);
+    expect(player.items, [track, other]);
+    expect(player.now, track);
+    expect(requests, 2);
+    await player.skipToNext();
+    expect(player.now, other);
+  });
   testWidgets('漫游立即请求推荐，手动切歌复用请求，换歌单丢弃迟到的推荐', (tester) async {
     final requests = <Completer<http.Response>>[];
     final api = BiliClient(
