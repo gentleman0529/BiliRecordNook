@@ -96,6 +96,35 @@ class _IdlePlayer implements MusicPlayer {
 }
 
 void main() {
+  for (final target in ['search', 'favorites', 'history', 'roam']) {
+    testWidgets('空闲组件入口 $target', (tester) async {
+      final messenger = tester.binding.defaultBinaryMessenger;
+      messenger.setMockMethodCallHandler(
+        platform,
+        (call) async => call.method == 'takeWidgetDestination' ? target : null,
+      );
+      addTearDown(() => messenger.setMockMethodCallHandler(platform, null));
+      final api = BiliClient(
+        client: MockClient((_) async => http.Response('', 404)),
+      );
+      final model = AppModel(
+        _IdlePlayer(),
+        MusicLibrary(_MemoryPreferences()),
+        api,
+      );
+      await tester.pumpWidget(MusicApp(model: model));
+      await tester.pumpAndSettle();
+      if (target == 'favorites' || target == 'history') {
+        expect(
+          tester.widget<LibraryTracks>(find.byType(LibraryTracks)).list,
+          target == 'favorites' ? LibraryList.favorites : LibraryList.history,
+        );
+      } else {
+        expect(find.byType(SearchBar), findsOneWidget);
+      }
+    });
+  }
+
   testWidgets('收藏单曲和详情接管漫游队列，下一首只在收藏内播放', (tester) async {
     const other = Track(video: 'BVother', part: '123', title: '收藏第二首');
     final library = MusicLibrary(_MemoryPreferences());
@@ -1040,6 +1069,7 @@ void main() {
     final model = AppModel(_IdlePlayer(), library, api);
     final messenger = tester.binding.defaultBinaryMessenger;
     messenger.setMockMethodCallHandler(platform, (call) async {
+      if (call.method == 'takeWidgetDestination') return null;
       expect(call.method, 'importLibrary');
       return jsonEncode({
         'favorites': jsonEncode([

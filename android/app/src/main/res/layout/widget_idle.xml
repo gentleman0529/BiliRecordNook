@@ -1,0 +1,42 @@
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/idle_open" android:layout_width="match_parent" android:layout_height="match_parent"
+    android:orientation="vertical" android:background="@drawable/widget_idle_surface"
+    android:foreground="@drawable/widget_glass" android:paddingHorizontal="17dp">
+    <FrameLayout android:layout_width="1dp" android:layout_height="0dp" android:layout_weight="1"/>
+    <LinearLayout android:layout_width="match_parent" android:layout_height="48dp" android:gravity="center_vertical">
+        <ImageView android:layout_width="19dp" android:layout_height="19dp" android:src="@drawable/widget_idle_mark"/>
+        <TextView android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1"
+            android:layout_marginStart="7dp" android:text="Music" android:textSize="19dp"
+            android:fontFamily="sans-serif-medium" android:textColor="#462923"/>
+        <ImageView android:id="@+id/idle_search" android:layout_width="48dp" android:layout_height="48dp"
+            android:padding="14dp" android:src="@drawable/widget_idle_search" android:contentDescription="搜索"/>
+    </LinearLayout>
+    <FrameLayout android:layout_width="1dp" android:layout_height="0dp" android:layout_weight="1.6"/>
+    <LinearLayout android:layout_width="match_parent" android:layout_height="48dp">
+        <LinearLayout android:id="@+id/idle_roam" android:layout_width="0dp" android:layout_weight="1"
+            android:layout_height="match_parent" android:gravity="center" android:layout_marginStart="0dp"
+            android:background="@drawable/widget_idle_primary">
+            <ImageView android:layout_width="18dp" android:layout_height="18dp" android:src="@drawable/widget_idle_roam"/>
+            <TextView android:layout_width="wrap_content" android:layout_height="wrap_content"
+                android:layout_marginStart="4dp" android:text="漫游" android:textSize="13dp"
+                android:textColor="#FFF3EB"/>
+        </LinearLayout>
+        <LinearLayout android:id="@+id/idle_likes" android:layout_width="0dp" android:layout_weight="1"
+            android:layout_height="match_parent" android:gravity="center" android:layout_marginStart="4dp"
+            android:background="@drawable/widget_idle_middle">
+            <ImageView android:layout_width="18dp" android:layout_height="18dp" android:src="@drawable/widget_idle_likes"/>
+            <TextView android:layout_width="wrap_content" android:layout_height="wrap_content"
+                android:layout_marginStart="4dp" android:text="喜欢" android:textSize="13dp"
+                android:textColor="#492C2A"/>
+        </LinearLayout>
+        <LinearLayout android:id="@+id/idle_recent" android:layout_width="0dp" android:layout_weight="1"
+            android:layout_height="match_parent" android:gravity="center" android:layout_marginStart="4dp"
+            android:background="@drawable/widget_idle_end">
+            <ImageView android:layout_width="18dp" android:layout_height="18dp" android:src="@drawable/widget_idle_recent"/>
+            <TextView android:layout_width="wrap_content" android:layout_height="wrap_content"
+                android:layout_marginStart="4dp" android:text="最近" android:textSize="13dp"
+                android:textColor="#492C2A"/>
+        </LinearLayout>
+    </LinearLayout>
+    <FrameLayout android:layout_width="1dp" android:layout_height="0dp" android:layout_weight="1.5"/>
+</LinearLayout>

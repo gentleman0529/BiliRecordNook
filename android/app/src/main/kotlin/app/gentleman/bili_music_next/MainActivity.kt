@@ -14,11 +14,26 @@ class MainActivity : AudioServiceActivity() {
     private var exportData: String? = null
     private val files = Executors.newSingleThreadExecutor()
 
+    private var deviceChannel: MethodChannel? = null
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        if (intent.hasExtra("widgetDestination")) {
+            deviceChannel?.invokeMethod("widgetTap", null)
+        }
+    }
+
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
-        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "app.gentleman.bili_music_next/device")
-            .setMethodCallHandler { method, result ->
+        deviceChannel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "app.gentleman.bili_music_next/device")
+        deviceChannel?.setMethodCallHandler { method, result ->
                 when (method.method) {
+                    "takeWidgetDestination" -> {
+                        val target = intent.getStringExtra("widgetDestination")
+                        intent.removeExtra("widgetDestination")
+                        result.success(target)
+                    }
                     "widget" -> {
                         PlaybackWidget.save(
                             applicationContext,
@@ -27,7 +42,8 @@ class MainActivity : AudioServiceActivity() {
                             method.argument<String>("art").orEmpty(),
                             method.argument<Boolean>("playing") ?: false,
                             method.argument<Boolean>("spinning") ?: false,
-                            method.argument<String>("mode").orEmpty()
+                            method.argument<String>("mode").orEmpty(),
+                            method.argument<Boolean>("idle") ?: false
                         )
                         result.success(null)
                     }

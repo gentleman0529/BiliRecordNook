@@ -87,7 +87,6 @@ class MusicPlayer extends BaseAudioHandler {
     }
     quality = await store.getInt('audio_quality') ?? quality;
     restoreQueue();
-    _publishWidget();
   }
 
   void restoreQueue() {
@@ -97,6 +96,7 @@ class MusicPlayer extends BaseAudioHandler {
     _forwardStack.clear();
     _shuffle.reset();
     _publishQueue();
+    if (now == null) _publishWidget();
   }
 
   Future<void> changeMode(PlayMode value) async {
@@ -539,6 +539,7 @@ class MusicPlayer extends BaseAudioHandler {
   void _queueChanged() {
     _persist(library.update(queue: List.of(_items)));
     _publishQueue();
+    if (now == null) _publishWidget();
     _announce();
   }
 
@@ -603,8 +604,9 @@ class MusicPlayer extends BaseAudioHandler {
     if (defaultTargetPlatform != TargetPlatform.android) return;
     try {
       await platform.invokeMethod<void>('widget', {
-        'title': now?.title ?? 'Music',
-        'author': now?.author ?? '点此打开播放器',
+        'idle': now == null,
+        'title': now?.title ?? '',
+        'author': now?.author ?? '',
         'art': now?.cover ?? '',
         'playing': playing,
         'spinning': _lastWidgetSpinning,

@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:url_launcher/url_launcher.dart';
 
@@ -29,6 +30,12 @@ enum MusicPalette {
 typedef BiliProfile = ({String name, String avatar});
 
 class AppModel extends ChangeNotifier {
+  Track? get roamingSeed => library.data.history
+      .followedBy(library.data.favorites)
+      .followedBy(library.data.playlists.expand((playlist) => playlist.tracks))
+      .where((track) => !track.isLocal)
+      .firstOrNull;
+
   AppModel(this.player, this.library, this.api);
   final MusicPlayer player;
   final MusicLibrary library;
@@ -217,6 +224,54 @@ class _MusicHomeState extends State<MusicHome> {
   AppModel get model => widget.model;
 
   @override
+  void initState() {
+    super.initState();
+    platform.setMethodCallHandler((call) async {
+      if (call.method == 'widgetTap') await _takeWidgetTap();
+    });
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) unawaited(_takeWidgetTap());
+    });
+  }
+
+  @override
+  void dispose() {
+    platform.setMethodCallHandler(null);
+    super.dispose();
+  }
+
+  Future<void> _takeWidgetTap() async {
+    final String? target;
+    try {
+      target = await platform.invokeMethod<String>('takeWidgetDestination');
+    } on MissingPluginException {
+      return;
+    }
+    if (!mounted ||
+        !const {'search', 'favorites', 'history', 'roam'}.contains(target)) {
+      return;
+    }
+    final nav = Navigator.of(context);
+    nav.popUntil((route) => route.isFirst);
+    final seed = model.roamingSeed;
+    final search = target == 'search' || (target == 'roam' && seed == null);
+    setState(() => selected = search ? 1 : 0);
+    if (search) return;
+    if (target == 'roam') {
+      await model.player.startRoaming(seed!);
+      return;
+    }
+    final list = target == 'favorites'
+        ? LibraryList.favorites
+        : LibraryList.history;
+    await nav.push<void>(
+      MaterialPageRoute(
+        builder: (_) => LibraryTracks(model: model, list: list),
+      ),
+    );
+  }
+
+  @override
   Widget build(BuildContext context) {
     final wide = MediaQuery.sizeOf(context).width >= wideLayoutWidth;
     const destinations = [
@@ -315,11 +370,7 @@ class LibraryScreen extends StatelessWidget {
       final library = model.library;
       final data = library.data;
       final colors = Theme.of(context).colorScheme;
-      final seed = data.history
-          .followedBy(data.favorites)
-          .followedBy(data.playlists.expand((playlist) => playlist.tracks))
-          .where((track) => !track.isLocal)
-          .firstOrNull;
+      final seed = model.roamingSeed;
       final player = model.player;
       void enterRoaming({required bool details}) {
         if (player.roaming && player.now != null) {

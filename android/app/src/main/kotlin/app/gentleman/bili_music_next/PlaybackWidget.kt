@@ -82,12 +82,14 @@ class PlaybackWidget : AppWidgetProvider() {
 
         fun save(
             context: Context, title: String, author: String, url: String,
-            playing: Boolean, spinning: Boolean, mode: String
+            playing: Boolean, spinning: Boolean, mode: String,
+            idle: Boolean
         ) {
             val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
             prefs.edit().putString("title", title).putString("author", author)
                 .putString("url", url).putBoolean("playing", playing)
                 .putBoolean("spinning", spinning)
+                .putBoolean("idle", idle)
                 .putString("mode", mode).apply()
             render(context)
             fetchCover(context)
@@ -213,10 +215,30 @@ class PlaybackWidget : AppWidgetProvider() {
             val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
             val playing = prefs.getBoolean("playing", false)
             val selectedUrl = prefs.getString("url", "").orEmpty()
-            val views = RemoteViews(context.packageName, R.layout.now_playing_widget)
             val title = prefs.getString("title", null)
-            views.setTextViewText(R.id.widget_title, if (title == "哔哩 Music" && selectedUrl.isEmpty()) "Music" else title ?: "Music")
-            views.setTextViewText(R.id.widget_author, prefs.getString("author", "点此打开播放器"))
+            val open = Intent(context, MainActivity::class.java)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+            val flags = PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            val openPlayer = PendingIntent.getActivity(context, 0, open, flags)
+            val legacyIdle = title == null || (!playing && selectedUrl.isEmpty() &&
+                prefs.getString("author", "") == "点此打开播放器")
+            if (prefs.getBoolean("idle", legacyIdle)) {
+                val idle = RemoteViews(context.packageName, R.layout.widget_idle)
+                idle.setOnClickPendingIntent(R.id.idle_open, openPlayer)
+                fun bind(view: Int, destination: String) {
+                    val tap = Intent(open).putExtra("widgetDestination", destination)
+                    idle.setOnClickPendingIntent(view, PendingIntent.getActivity(context, view, tap, flags))
+                }
+                bind(R.id.idle_search, "search")
+                bind(R.id.idle_roam, "roam")
+                bind(R.id.idle_likes, "favorites")
+                bind(R.id.idle_recent, "history")
+                manager.updateAppWidget(component, idle)
+                return
+            }
+            val views = RemoteViews(context.packageName, R.layout.now_playing_widget)
+            views.setTextViewText(R.id.widget_title, title)
+            views.setTextViewText(R.id.widget_author, prefs.getString("author", ""))
             views.setImageViewResource(R.id.widget_play, if (playing) R.drawable.ic_widget_pause else R.drawable.ic_widget_play)
             views.setContentDescription(R.id.widget_play, if (playing) "暂停" else "播放")
             val mode = prefs.getString("mode", "列表循环")
@@ -239,10 +261,6 @@ class PlaybackWidget : AppWidgetProvider() {
             } else {
                 setCover(views, R.id.widget_cover, currentArtwork)
             }
-            val open = Intent(context, MainActivity::class.java)
-                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
-            val flags = PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-            val openPlayer = PendingIntent.getActivity(context, 0, open, flags)
             views.setOnClickPendingIntent(R.id.widget_open, openPlayer)
             views.setOnClickPendingIntent(R.id.widget_record, openPlayer)
             views.setOnClickPendingIntent(R.id.widget_previous, key(context, KeyEvent.KEYCODE_MEDIA_PREVIOUS))
