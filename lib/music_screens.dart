@@ -219,13 +219,22 @@ class MusicHome extends StatefulWidget {
   State<MusicHome> createState() => _MusicHomeState();
 }
 
-class _MusicHomeState extends State<MusicHome> {
+class _MusicHomeState extends State<MusicHome> with WidgetsBindingObserver {
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.paused ||
+        state == AppLifecycleState.detached) {
+      model.player.checkpoint();
+    }
+  }
+
   int selected = 0;
   AppModel get model => widget.model;
 
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     platform.setMethodCallHandler((call) async {
       if (call.method == 'widgetTap') await _takeWidgetTap();
     });
@@ -236,6 +245,7 @@ class _MusicHomeState extends State<MusicHome> {
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     platform.setMethodCallHandler(null);
     super.dispose();
   }
@@ -555,6 +565,36 @@ class LibraryTracks extends StatefulWidget {
 }
 
 class _LibraryTracksState extends State<LibraryTracks> {
+  final _scroll = ScrollController();
+  final _resumeKey = GlobalKey();
+
+  @override
+  void dispose() {
+    _scroll.dispose();
+    super.dispose();
+  }
+
+  void _locate(int index, double extent) {
+    final tile = _resumeKey.currentContext?.findRenderObject() as RenderBox?;
+    if (tile == null || !_scroll.hasClients) return;
+    final scrollable = Scrollable.of(_resumeKey.currentContext!);
+    final viewport = scrollable.context.findRenderObject() as RenderBox;
+    final bottom = tile
+        .localToGlobal(Offset(0, tile.size.height), ancestor: viewport)
+        .dy;
+    final pos = _scroll.position;
+    final target =
+        pos.pixels +
+        bottom +
+        index * extent -
+        (pos.viewportDimension - extent) / 2;
+    _scroll.animateTo(
+      target.clamp(0.0, pos.maxScrollExtent),
+      duration: const Duration(milliseconds: 320),
+      curve: Curves.easeOutCubic,
+    );
+  }
+
   final selected = <String>{};
   bool selection = false;
   AppModel get model => widget.model;
@@ -572,6 +612,12 @@ class _LibraryTracksState extends State<LibraryTracks> {
         final favorites = widget.list == LibraryList.favorites;
         final downloads = widget.list == LibraryList.downloads;
         final canTransfer = favorites || playlist != null;
+        final source = switch (widget.list) {
+          LibraryList.favorites => 'favorites',
+          LibraryList.named => 'list:${widget.id}',
+          LibraryList.downloads => 'downloads',
+          LibraryList.history => null,
+        };
         final (title, tracks) = switch (widget.list) {
           LibraryList.favorites => ('我喜欢的音乐', data.favorites),
           LibraryList.history => (_recentlyPlayed, data.history),
@@ -584,6 +630,14 @@ class _LibraryTracksState extends State<LibraryTracks> {
             playlist?.tracks ?? <Track>[],
           ),
         };
+        final mark = data.listening.lists[source];
+        final markedIndex = mark?.findIn(tracks) ?? -1;
+        final extent = (64.0 * MediaQuery.textScalerOf(context).scale(14) / 14)
+            .clamp(64.0, double.infinity);
+        final active =
+            markedIndex >= 0 &&
+            source == data.listening.source &&
+            model.player.now?.matches(tracks[markedIndex]) == true;
         return Scaffold(
           appBar: AppBar(
             title: Text(selection ? '已选 ${selected.length} 首' : title),
@@ -799,6 +853,7 @@ class _LibraryTracksState extends State<LibraryTracks> {
                   ],
           ),
           body: CustomScrollView(
+            controller: _scroll,
             slivers: [
               if (!selection && tracks.isNotEmpty)
                 SliverToBoxAdapter(
@@ -810,7 +865,8 @@ class _LibraryTracksState extends State<LibraryTracks> {
                       crossAxisAlignment: WrapCrossAlignment.center,
                       children: [
                         FilledButton.icon(
-                          onPressed: () => model.player.playList(tracks),
+                          onPressed: () =>
+                              model.player.playList(tracks, source: source),
                           icon: const Icon(Icons.play_arrow_rounded),
                           label: const Text('播放全部'),
                         ),
@@ -827,12 +883,30 @@ class _LibraryTracksState extends State<LibraryTracks> {
                     ),
                   ),
                 ),
+              if (!selection &&
+                  markedIndex >= 0 &&
+                  source != null &&
+                  mark != null)
+                SliverToBoxAdapter(
+                  child: _ResumeTile(
+                    key: _resumeKey,
+                    index: markedIndex,
+                    title: tracks[markedIndex].title,
+                    position: mark.position,
+                    playing: active && model.player.playing,
+                    locate: () => _locate(markedIndex, extent),
+                    toggle: () => active && model.player.playing
+                        ? model.player.pause()
+                        : model.player.resumeList(tracks, source),
+                  ),
+                ),
               if (tracks.isEmpty)
                 const SliverFillRemaining(
                   hasScrollBody: false,
                   child: Center(child: Text('还没有歌曲')),
                 ),
-              SliverList.builder(
+              SliverFixedExtentList.builder(
+                itemExtent: extent,
                 itemCount: tracks.length,
                 itemBuilder: (context, index) {
                   final track = tracks[index];
@@ -860,12 +934,14 @@ class _LibraryTracksState extends State<LibraryTracks> {
                   return SongRow(
                     track: track,
                     index: index,
+                    highlighted: markedIndex == index,
                     selected: selection ? selected.contains(track.key) : null,
                     onPlay: selection
                         ? toggle
                         : () => model.player.playFromList(
                             tracks,
                             index,
+                            source: source,
                             details: false,
                           ),
                     onDetails: selection
@@ -875,6 +951,7 @@ class _LibraryTracksState extends State<LibraryTracks> {
                               model.player.playFromList(
                                 tracks,
                                 index,
+                                source: source,
                                 details: true,
                               ),
                             );
@@ -1087,6 +1164,90 @@ class _LibraryTracksState extends State<LibraryTracks> {
         selection = false;
       });
     }
+  }
+}
+
+class _ResumeTile extends StatelessWidget {
+  const _ResumeTile({
+    super.key,
+    required this.index,
+    required this.title,
+    required this.position,
+    required this.playing,
+    required this.locate,
+    required this.toggle,
+  });
+  final int index;
+  final String title;
+  final Duration position;
+  final bool playing;
+  final VoidCallback locate;
+  final VoidCallback toggle;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
+    final ink = colors.onPrimaryContainer;
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(12, 0, 12, 8),
+      child: Material(
+        color: colors.primaryContainer,
+        borderRadius: BorderRadius.circular(18),
+        clipBehavior: Clip.antiAlias,
+        child: Row(
+          children: [
+            Expanded(
+              child: Tooltip(
+                message: '定位到第 ${index + 1} 首',
+                child: InkWell(
+                  onTap: locate,
+                  child: Padding(
+                    padding: const EdgeInsets.all(12),
+                    child: Row(
+                      children: [
+                        Icon(Icons.my_location_rounded, size: 18, color: ink),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                '上次听到 · 第 ${index + 1} 首 · ${timeLabel(position.inSeconds)}',
+                                style: theme.textTheme.labelMedium?.copyWith(
+                                  color: ink,
+                                ),
+                              ),
+                              Text(
+                                title,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: theme.textTheme.titleSmall?.copyWith(
+                                  color: ink,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+            ),
+            TextButton.icon(
+              style: TextButton.styleFrom(foregroundColor: ink),
+              icon: Icon(
+                playing ? Icons.pause_rounded : Icons.play_arrow_rounded,
+              ),
+              label: Text(playing ? '暂停' : '继续播放'),
+              onPressed: toggle,
+            ),
+            const SizedBox(width: 4),
+          ],
+        ),
+      ),
+    );
   }
 }
 
@@ -1339,6 +1500,7 @@ class SongRow extends StatelessWidget {
     required this.onActions,
     this.selected,
     this.onLongPress,
+    this.highlighted = false,
     this.showFavoriteCount = false,
   });
   final Track track;
@@ -1348,13 +1510,18 @@ class SongRow extends StatelessWidget {
   final VoidCallback onActions;
   final VoidCallback? onLongPress;
   final bool? selected;
+  final bool highlighted;
   final bool showFavoriteCount;
 
   @override
   Widget build(BuildContext context) {
     final colors = Theme.of(context).colorScheme;
     return Material(
-      color: selected == true ? colors.secondaryContainer : Colors.transparent,
+      color: selected == true
+          ? colors.secondaryContainer
+          : selected == null && highlighted
+          ? colors.secondaryContainer.withValues(alpha: 0.5)
+          : Colors.transparent,
       child: Row(
         children: [
           Semantics(
@@ -1370,7 +1537,12 @@ class SongRow extends StatelessWidget {
                   child: selected == null
                       ? Text(
                           '${index + 1}',
-                          style: TextStyle(color: colors.onSurfaceVariant),
+                          style: TextStyle(
+                            color: highlighted
+                                ? colors.primary
+                                : colors.onSurfaceVariant,
+                            fontWeight: highlighted ? FontWeight.bold : null,
+                          ),
                         )
                       : Icon(
                           selected!
@@ -1485,12 +1657,27 @@ class MiniPlayer extends StatelessWidget {
                               overflow: TextOverflow.ellipsis,
                               style: Theme.of(context).textTheme.titleSmall,
                             ),
-                            if (track.author.isNotEmpty)
+                            if (player.error != null)
                               Text(
-                                track.author,
+                                '播放失败，点播放重试',
                                 maxLines: 1,
                                 overflow: TextOverflow.ellipsis,
-                                style: Theme.of(context).textTheme.labelMedium,
+                                style: theme.textTheme.labelMedium?.copyWith(
+                                  color: theme.colorScheme.error,
+                                ),
+                              )
+                            else if (track.author.isNotEmpty ||
+                                player.position > Duration.zero)
+                              Text(
+                                [
+                                  if (!player.playing &&
+                                      player.position > Duration.zero)
+                                    timeLabel(player.position.inSeconds),
+                                  if (track.author.isNotEmpty) track.author,
+                                ].join(' · '),
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: theme.textTheme.labelMedium,
                               ),
                           ],
                         ),

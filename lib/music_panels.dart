@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:math' as math;
 
+import 'package:flutter/foundation.dart' show compute;
 import 'package:flutter/material.dart';
 import 'package:qr_flutter/qr_flutter.dart';
 
@@ -519,7 +520,7 @@ class _Progress extends StatelessWidget {
     initialData: player.position,
     builder: (context, snapshot) {
       final length = player.length.inMilliseconds;
-      final position = (snapshot.data?.inMilliseconds ?? 0).clamp(
+      final position = (player.position.inMilliseconds).clamp(
         0,
         length < 1 ? 1 : length,
       );
@@ -937,7 +938,7 @@ class _TimedLyricsState extends State<_TimedLyrics> {
     stream: widget.player.positions,
     initialData: widget.player.position,
     builder: (context, snapshot) {
-      final position = snapshot.data ?? Duration.zero;
+      final position = widget.player.position;
       final index = widget.lines
           .lastIndexWhere((row) => row.start <= position)
           .clamp(0, widget.lines.length - 1);
@@ -1088,6 +1089,7 @@ class SettingsScreen extends StatelessWidget {
           title: const Text('导出音乐库'),
           onTap: () async {
             try {
+              await model.player.saveProgress();
               final saved = await platform.invokeMethod<bool>(
                 'exportLibrary',
                 model.library.data.encode(),
@@ -1101,7 +1103,7 @@ class SettingsScreen extends StatelessWidget {
         ListTile(
           leading: const Icon(Icons.file_open_rounded),
           title: const Text('导入音乐库'),
-          subtitle: const Text('选择旧版「数据迁移」导出的 JSON 备份'),
+          subtitle: const Text('支持本应用和旧版 JSON 备份，默认合并'),
           onTap: () => _import(context),
         ),
         const ListTile(
@@ -1149,33 +1151,76 @@ class SettingsScreen extends StatelessWidget {
     try {
       final input = await platform.invokeMethod<String>('importLibrary');
       if (input == null || !context.mounted) return;
-      final backup = LibraryData.decode(input);
-      final ok = await showDialog<bool>(
+      final backup = input.length > 65536
+          ? await compute(LibraryData.decode, input)
+          : LibraryData.decode(input);
+      if (!context.mounted) return;
+      var merge = true;
+      final choice = await showDialog<bool>(
         context: context,
-        builder: (dialog) => AlertDialog(
-          title: const Text('导入音乐库'),
-          content: Text(
-            '将替换本应用的音乐库。备份包含 ${backup.favorites.length} 首收藏、'
-            '${backup.playlists.length} 个歌单与 ${backup.history.length} 条历史。',
+        builder: (dialog) => StatefulBuilder(
+          builder: (context, change) => AlertDialog(
+            scrollable: true,
+            title: const Text('导入预览'),
+            content: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Text(
+                  '备份包含 ${backup.favorites.length} 首收藏、${backup.playlists.length} 个歌单、${backup.history.length} 条历史和 ${backup.queue.length} 首队列歌曲。',
+                ),
+                const SizedBox(height: 16),
+                if (backup.canReplace)
+                  SegmentedButton<bool>(
+                    segments: const [
+                      ButtonSegment(value: true, label: Text('合并')),
+                      ButtonSegment(value: false, label: Text('覆盖')),
+                    ],
+                    selected: {merge},
+                    onSelectionChanged: (v) => change(() => merge = v.single),
+                  )
+                else
+                  const Text('这份旧备份缺少部分列表，只能合并。'),
+                const SizedBox(height: 12),
+                Text(
+                  merge
+                      ? '补充收藏、歌单和历史，重复歌曲只添加一次。保留本机队列和续播进度。'
+                      : '将停止播放，替换本机收藏、歌单、历史、队列和续播进度。空列表也会覆盖原内容。',
+                  style: merge
+                      ? null
+                      : TextStyle(color: Theme.of(context).colorScheme.error),
+                ),
+              ],
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(dialog),
+                child: const Text('取消'),
+              ),
+              FilledButton(
+                onPressed: () => Navigator.pop(dialog, merge),
+                child: Text(merge ? '导入' : '确认覆盖'),
+              ),
+            ],
           ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(dialog),
-              child: const Text('取消'),
-            ),
-            FilledButton(
-              onPressed: () => Navigator.pop(dialog, true),
-              child: const Text('导入'),
-            ),
-          ],
         ),
       );
-      if (ok != true) return;
-      await model.library.import(backup);
-      model.player.restoreQueue();
-      if (context.mounted) message(context, '导入完成');
+      if (choice == null || !context.mounted) return;
+      if (choice) {
+        await model.library.import(backup, merge: true);
+      } else {
+        await model.player.stop();
+        try {
+          await model.library.import(backup);
+        } finally {
+          model.player.restoreQueue();
+        }
+      }
+      if (context.mounted) message(context, choice ? '音乐库已合并' : '音乐库已恢复');
+    } on FormatException catch (error) {
+      if (context.mounted) message(context, '无法导入：${error.message}');
     } catch (error) {
-      if (context.mounted) message(context, error.toString());
+      if (context.mounted) message(context, '无法导入音乐库，请检查文件与可用空间');
     }
   }
 }

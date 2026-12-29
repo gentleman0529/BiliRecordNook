@@ -6,6 +6,7 @@ import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'track.dart';
+import 'listening_state.dart';
 
 class NamedPlaylist {
   const NamedPlaylist(this.id, this.name, this.tracks);
@@ -57,55 +58,164 @@ class LibraryData {
     this.playCounts = const {},
     this.lastPlayed = const {},
     this.alternateSources = const {},
+    this.listening = const ListeningState(),
+    this.canReplace = true,
   });
 
-  factory LibraryData.decode(String input) {
-    final map = object(jsonDecode(input));
-    if (map['format'] == 'android-music-library') {
-      if (map['version'] != 1) throw const FormatException('备份版本不受支持');
-      return LibraryData(
-        favorites: _tracks(map['favorites']),
-        history: _tracks(map['history']),
-        queue: _tracks(map['queue']),
-        playlists: [
-          for (final row in array(map['playlists']).map(object))
-            if (string(row['id']).isNotEmpty && string(row['name']).isNotEmpty)
-              NamedPlaylist(
-                string(row['id']),
-                string(row['name']),
-                _tracks(row['tracks']),
-              ),
-        ],
-        playCounts: _counters(map['playCounts']),
-        lastPlayed: _counters(map['lastPlayed']),
-        alternateSources: object(map['alternateSources']).map(
-          (key, value) => MapEntry(key, string(value)),
-        )..removeWhere((key, value) => value.isEmpty || key == value),
-      );
+  factory LibraryData.decode(String input) =>
+      LibraryData._fromJson(jsonDecode(input));
+
+  factory LibraryData._fromJson(Object? raw) {
+    if (raw is! Map<String, dynamic>) {
+      throw const FormatException('请选择音乐库 JSON 文件');
     }
-    if (![
-      'favorites',
-      'play_history',
-      'current_queue',
-      'user_playlists_enhanced',
-    ].any(map.containsKey)) {
+    final map = raw;
+    final native = map['format'] == 'android-music-library';
+    if (map.containsKey('format') && !native ||
+        map.containsKey('backup_format') &&
+            map['backup_format'] != 'bilimusic') {
       throw const FormatException('无法识别此音乐备份');
     }
+    if (native && map['version'] != 1 ||
+        !native &&
+            map.containsKey('backup_version') &&
+            !const [1, 2].contains(map['backup_version'])) {
+      throw const FormatException('备份版本不受支持');
+    }
+    final historyKey = native ? 'history' : 'play_history';
+    final queueKey = native ? 'queue' : 'current_queue';
+    final playlistKey = native ? 'playlists' : 'user_playlists_enhanced';
+    final sections = ['favorites', historyKey, queueKey, playlistKey];
+    final complete = sections.every(map.containsKey);
+    if ((native && !complete) ||
+        (!native &&
+            !map.containsKey('favorites') &&
+            !map.containsKey(historyKey) &&
+            !map.containsKey(playlistKey))) {
+      throw const FormatException('无法识别此音乐备份或缺少必要列表');
+    }
+    List<Object?> rows(String key) {
+      if (!map.containsKey(key)) return const [];
+      final value = native ? map[key] : _unpack(map[key]);
+      if (value is! List) throw FormatException('备份中的 $key 列表损坏');
+      return value;
+    }
+
     final playlists = <NamedPlaylist>[];
-    final entries = array(_unpack(map['user_playlists_enhanced'])).map(object);
-    for (final info in entries) {
-      final id = string(info['id']);
-      final name = string(info['name']);
-      if (name.isEmpty || id.isEmpty) continue;
-      playlists.add(
-        NamedPlaylist(id, name, _tracks(_unpack(map['playlist_songs_$id']))),
-      );
+    final ids = <String>{};
+    for (final row in rows(playlistKey)) {
+      final entry = object(row);
+      final id = entry['id'];
+      final name = entry['name'];
+      if (id is! String ||
+          id.trim().isEmpty ||
+          !ids.add(id) ||
+          name is! String ||
+          name.trim().isEmpty) {
+        throw const FormatException('歌单信息不完整或编号重复');
+      }
+      final field = 'playlist_songs_$id';
+      if (!native && !map.containsKey(field)) {
+        throw FormatException('缺少「$name」的歌曲列表');
+      }
+      final tracks = _tracks(native ? entry['tracks'] : rows(field));
+      if (!native &&
+          entry.containsKey('songCount') &&
+          entry['songCount'] != tracks.length) {
+        throw FormatException('「$name」的曲目数量与备份不符');
+      }
+      playlists.add(NamedPlaylist(id, name, tracks));
+    }
+    if (!native &&
+        map.keys
+            .where((k) => k.startsWith('playlist_songs_'))
+            .any((k) => !ids.contains(k.substring('playlist_songs_'.length)))) {
+      throw const FormatException('备份中有缺少歌单信息的曲目列表');
+    }
+    if (!native && map.containsKey('user_playlists')) {
+      final index = rows('user_playlists');
+      if (index.length != ids.length ||
+          index.toSet().length != ids.length ||
+          !ids.containsAll(index)) {
+        throw const FormatException('歌单目录与备份内容不一致');
+      }
+    }
+    if (native &&
+        map.containsKey('alternateSources') &&
+        map['alternateSources'] is! Map) {
+      throw const FormatException('同音源记录损坏');
     }
     return LibraryData(
-      favorites: _tracks(_unpack(map['favorites'])),
-      history: _tracks(_unpack(map['play_history'])),
-      queue: _tracks(_unpack(map['current_queue'])),
+      favorites: _tracks(rows('favorites')),
+      history: _tracks(rows(historyKey)),
+      queue: _tracks(rows(queueKey)),
       playlists: playlists,
+      canReplace: complete,
+      listening: native
+          ? ListeningState.fromJson(map['listening'])
+          : const ListeningState(),
+      playCounts: native ? _counters(map['playCounts']) : const {},
+      lastPlayed: native ? _counters(map['lastPlayed']) : const {},
+      alternateSources: native
+          ? object(map['alternateSources']).map((k, v) {
+              if (v is! String || v.isEmpty || v == k) {
+                throw const FormatException('同音源记录无效');
+              }
+              return MapEntry(k, v);
+            })
+          : const {},
+    );
+  }
+
+  final bool canReplace;
+  final ListeningState listening;
+
+  LibraryData withListening(ListeningState state) => LibraryData(
+    favorites: favorites,
+    history: history,
+    queue: queue,
+    playlists: playlists,
+    playCounts: playCounts,
+    lastPlayed: lastPlayed,
+    alternateSources: alternateSources,
+    listening: state,
+    canReplace: canReplace,
+  );
+
+  LibraryData merge(LibraryData incoming) {
+    List<Track> append(List<Track> old, List<Track> extra) {
+      final seen = old.map((t) => t.key).toSet();
+      return [...old, ...extra.where((t) => seen.add(t.key))];
+    }
+
+    final byId = {for (final list in playlists) list.id: list};
+    for (final list in incoming.playlists) {
+      final old = byId[list.id];
+      byId[list.id] = NamedPlaylist(
+        list.id,
+        old?.name ?? list.name,
+        append(old?.tracks ?? const [], list.tracks),
+      );
+    }
+    Map<String, int> maxima(Map<String, int> local, Map<String, int> extra) {
+      final result = Map.of(local);
+      for (final entry in extra.entries) {
+        if ((result[entry.key] ?? -1) < entry.value) {
+          result[entry.key] = entry.value;
+        }
+      }
+      return result;
+    }
+
+    return LibraryData(
+      favorites: append(favorites, incoming.favorites),
+      history: append(history, incoming.history).take(200).toList(),
+      playlists: byId.values.toList(),
+      queue: queue,
+      listening: listening,
+      playCounts: maxima(playCounts, incoming.playCounts),
+      lastPlayed: maxima(lastPlayed, incoming.lastPlayed),
+      alternateSources: {...incoming.alternateSources, ...alternateSources},
     );
   }
 
@@ -117,7 +227,9 @@ class LibraryData {
   final Map<String, int> lastPlayed;
   final Map<String, String> alternateSources;
 
-  String encode() => jsonEncode({
+  String encode({int? generation}) => jsonEncode({
+    'generation': ?generation,
+    'listening': listening,
     'format': 'android-music-library',
     'version': 1,
     'favorites': favorites,
@@ -130,19 +242,50 @@ class LibraryData {
   });
 
   static Object? _unpack(Object? raw) => raw is String ? jsonDecode(raw) : raw;
-  static List<Track> _tracks(Object? value) =>
-      array(value)
-          .map((row) => Track.fromJson(object(row)))
-          .where((track) => track.video.isNotEmpty && track.title.isNotEmpty)
-          .toList();
-  static Map<String, int> _counters(Object? value) =>
-      object(value).map((key, count) => MapEntry(key, number(count)));
+  static List<Track> _tracks(Object? value) {
+    if (value is! List) throw const FormatException('歌曲列表缺失或损坏');
+    return value.map((row) {
+      final data = object(row);
+      final video = data['video'] ?? data['id'];
+      final part = data['part'] ?? data['cid'];
+      final page = data['currentPageIndex'];
+      final pages = data['pages'];
+      if ((part != null && part is! String && part is! int) ||
+          (page != null &&
+              (page is! int ||
+                  page < 0 ||
+                  (pages is List &&
+                      pages.isNotEmpty &&
+                      page >= pages.length)))) {
+        throw const FormatException('歌曲分 P 信息损坏');
+      }
+      if (video is! String ||
+          video.trim().isEmpty ||
+          data['title'] is! String ||
+          (data['title'] as String).trim().isEmpty) {
+        throw const FormatException('存在缺少编号、标题或分 P 错误的歌曲');
+      }
+      return Track.fromJson(data);
+    }).toList();
+  }
+
+  static Map<String, int> _counters(Object? value) {
+    if (value == null) return const {};
+    if (value is! Map) throw const FormatException('播放统计损坏');
+    return object(value).map((key, v) {
+      if (v is! int || v < 0) throw const FormatException('播放统计无效');
+      return MapEntry(key, v);
+    });
+  }
 }
 
 class MusicLibrary extends ChangeNotifier {
   MusicLibrary(this.preferences);
   final SharedPreferencesAsync preferences;
   static const _dataKey = 'music_library_v1';
+  static const _positionKey = 'music_position_v1';
+  int _generation = 0;
+  bool _importing = false;
   static const _cacheKey = 'music_cache_v1';
 
   LibraryData _data = const LibraryData();
@@ -156,7 +299,28 @@ class MusicLibrary extends ChangeNotifier {
     final saved = await preferences.getString(_dataKey);
     final cache = await preferences.getString(_cacheKey);
     try {
-      if (saved != null) _data = LibraryData.decode(saved);
+      if (saved != null) {
+        final raw = jsonDecode(saved);
+        _data = LibraryData._fromJson(raw);
+        _generation = number(object(raw)['generation']);
+        final checkpoint = await preferences.getString(_positionKey);
+        if (checkpoint != null) {
+          try {
+            final point = object(jsonDecode(checkpoint));
+            final ms = point['ms'];
+            if (point['generation'] == _generation &&
+                ms is int &&
+                ms >= 0 &&
+                ms <= 2147483647) {
+              _data = _data.withListening(
+                _data.listening.at(Duration(milliseconds: ms)),
+              );
+            }
+          } on FormatException {
+            /* Fall back to the full library snapshot. */
+          }
+        }
+      }
       if (cache != null) {
         _cached = array(jsonDecode(cache))
             .map((row) => LocalAudio.fromJson(object(row)))
@@ -167,6 +331,8 @@ class MusicLibrary extends ChangeNotifier {
       loadError = error.message;
     }
   }
+
+  Future<void> flush() => _pending;
 
   Future<void> _write(Future<void> Function() task) {
     final next = _pending.then((_) => task());
@@ -182,7 +348,22 @@ class MusicLibrary extends ChangeNotifier {
     Map<String, int>? playCounts,
     Map<String, int>? lastPlayed,
     Map<String, String>? alternateSources,
+    ListeningState? listening,
   }) {
+    if (_importing) {
+      // Playback may advance while a merge is being committed. Apply queue
+      // updates to the committed library instead of dropping the new track.
+      if (favorites == null &&
+          history == null &&
+          playlists == null &&
+          playCounts == null &&
+          lastPlayed == null &&
+          alternateSources == null) {
+        return _pending.then((_) => update(queue: queue, listening: listening));
+      }
+      return Future.error(StateError('正在导入曲库，请稍后重试'));
+    }
+    if (listening != null) _generation++;
     _data = LibraryData(
       favorites: favorites ?? _data.favorites,
       history: history ?? _data.history,
@@ -191,9 +372,32 @@ class MusicLibrary extends ChangeNotifier {
       playCounts: playCounts ?? _data.playCounts,
       lastPlayed: lastPlayed ?? _data.lastPlayed,
       alternateSources: alternateSources ?? _data.alternateSources,
+      listening: listening ?? _data.listening,
     );
-    final encoded = _data.encode();
+    final encoded = _data.encode(generation: _generation);
     final saved = _write(() => preferences.setString(_dataKey, encoded));
+    notifyListeners();
+    return saved;
+  }
+
+  // Periodic updates write a tiny checkpoint. A new selection or replacement
+  // advances the generation so an old checkpoint cannot seek a different song.
+  Future<void> savePosition(Duration position) {
+    if (_importing) {
+      final track = _data.listening.current;
+      return _pending.then((_) async {
+        if (identical(track, _data.listening.current)) {
+          await savePosition(position);
+        }
+      });
+    }
+    if (_data.listening.current == null) return Future.value();
+    _data = _data.withListening(_data.listening.at(position));
+    final value = jsonEncode({
+      'generation': _generation,
+      'ms': position.inMilliseconds,
+    });
+    final saved = _write(() => preferences.setString(_positionKey, value));
     notifyListeners();
     return saved;
   }
@@ -232,21 +436,33 @@ class MusicLibrary extends ChangeNotifier {
     return update(favorites: [track, ..._data.favorites]);
   }
 
-  Future<void> recordPlay(Track track, {List<Track>? queue}) => update(
-    queue: queue,
-    history: [
-      track,
-      ..._data.history.where((entry) => !track.matches(entry)).take(199),
-    ],
-    playCounts: {
-      ..._data.playCounts,
-      track.key: (_data.playCounts[track.key] ?? 0) + 1,
-    },
-    lastPlayed: {
-      ..._data.lastPlayed,
-      track.key: DateTime.now().millisecondsSinceEpoch,
-    },
-  );
+  Future<void> recordPlay(
+    Track track, {
+    List<Track>? queue,
+    ListeningState? listening,
+  }) {
+    if (_importing) {
+      return _pending.then(
+        (_) => recordPlay(track, queue: queue, listening: listening),
+      );
+    }
+    return update(
+      listening: listening,
+      queue: queue,
+      history: [
+        track,
+        ..._data.history.where((entry) => !track.matches(entry)).take(199),
+      ],
+      playCounts: {
+        ..._data.playCounts,
+        track.key: (_data.playCounts[track.key] ?? 0) + 1,
+      },
+      lastPlayed: {
+        ..._data.lastPlayed,
+        track.key: DateTime.now().millisecondsSinceEpoch,
+      },
+    );
+  }
 
   Future<void> addPlaylist(String name, {List<Track> tracks = const []}) =>
       update(
@@ -434,13 +650,22 @@ class MusicLibrary extends ChangeNotifier {
     return saved;
   }
 
-  Future<void> import(LibraryData backup) => update(
-    favorites: backup.favorites,
-    history: backup.history,
-    queue: backup.queue,
-    playlists: backup.playlists,
-    playCounts: backup.playCounts,
-    lastPlayed: backup.lastPlayed,
-    alternateSources: backup.alternateSources,
-  );
+  Future<void> import(LibraryData backup, {bool merge = false}) async {
+    if (_importing) throw StateError('已有导入正在进行');
+    if (!merge && !backup.canReplace) throw const FormatException('备份不完整，只能合并');
+    _importing = true;
+    try {
+      final next = merge ? _data.merge(backup) : backup;
+      final revision = _generation + 1;
+      final value = next.encode(generation: revision);
+      // One DataStore key contains the entire library. Publish only after commit.
+      await _write(() => preferences.setString(_dataKey, value));
+      _data = next;
+      _generation = revision;
+      loadError = null;
+    } finally {
+      _importing = false;
+    }
+    notifyListeners();
+  }
 }

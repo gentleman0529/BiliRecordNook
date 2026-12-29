@@ -10,6 +10,7 @@ import 'package:just_audio/just_audio.dart';
 import 'package:path_provider/path_provider.dart';
 
 import 'bili_client.dart';
+import 'listening_state.dart';
 import 'music_library.dart';
 import 'shuffle_cycle.dart';
 import 'track.dart';
@@ -26,12 +27,22 @@ enum PlayMode {
 }
 
 class MusicPlayer extends BaseAudioHandler {
-  MusicPlayer({required this.api, required this.library}) {
+  MusicPlayer({required this.api, required this.library, AudioPlayer? audio})
+    : _audio = audio ?? AudioPlayer() {
     _audio.playbackEventStream.listen((_) => _publishPlayback());
     _audio.playerStateStream.listen((state) {
       final playingChanged = state.playing != _lastPlaying;
       if (playingChanged) {
         _lastPlaying = state.playing;
+        _checkpointTimer?.cancel();
+        if (state.playing) {
+          _checkpointTimer = Timer.periodic(
+            const Duration(seconds: 5),
+            (_) => _persist(saveProgress()),
+          );
+        } else if (_hasSource && !loading) {
+          _persist(saveProgress());
+        }
         _publishPlayback();
       }
       if (playingChanged || _widgetSpinning != _lastWidgetSpinning) {
@@ -45,7 +56,11 @@ class MusicPlayer extends BaseAudioHandler {
 
   final BiliClient api;
   final MusicLibrary library;
-  final _audio = AudioPlayer();
+  final AudioPlayer _audio;
+  Timer? _checkpointTimer;
+  Duration _pausedPosition = Duration.zero;
+  String? _source;
+  bool get _hasSource => _installedSource == _requestNumber;
   final _shuffle = ShuffleCycle();
   final changed = ValueNotifier<int>(0);
   final _backStack = <String>[];
@@ -53,7 +68,7 @@ class MusicPlayer extends BaseAudioHandler {
   final _downloading = <String, Track>{};
   Future<void> _sourceChanges = Future<void>.value();
   var _requestNumber = 0;
-  var _installedSource = 0;
+  var _installedSource = -1;
   var _lastPlaying = false;
   var _lastWidgetSpinning = false;
   var _desiredPlaying = false;
@@ -71,10 +86,11 @@ class MusicPlayer extends BaseAudioHandler {
   List<Track> _items = [];
   List<Track> get items => List.unmodifiable(_items);
   Stream<Duration> get positions => _audio.positionStream;
-  Duration get position => _audio.position;
+  Duration get position => _hasSource ? _audio.position : _pausedPosition;
   Duration get length =>
-      _audio.duration ?? Duration(seconds: now?.seconds ?? 0);
-  bool get playing => loading ? _desiredPlaying : _audio.playing;
+      (_hasSource ? _audio.duration : null) ??
+      Duration(seconds: now?.seconds ?? 0);
+  bool get playing => loading ? _desiredPlaying : _hasSource && _audio.playing;
   bool downloading(Track track) => _downloading.values.any(track.matches);
 
   Future<void> initialize() async {
@@ -90,13 +106,122 @@ class MusicPlayer extends BaseAudioHandler {
   }
 
   void restoreQueue() {
+    _requestNumber++;
+    _desiredPlaying = false;
+    loading = false;
+    error = null;
+    actualQuality = 0;
     _recommendations = null;
-    _items = List.of(library.data.queue);
-    _backStack.clear();
-    _forwardStack.clear();
+    final data = library.data;
+    final state = data.listening;
+    _items = List.of(data.queue);
+    // Older versions only saved history. Never guess from an older entry.
+    final last = data.history.firstOrNull;
+    final point =
+        state.current ??
+        (last == null
+            ? null
+            : ListenPoint(last.video, last.part, Duration.zero));
+    final index = point?.findIn(_items) ?? -1;
+    now = index < 0 ? null : _items[index];
+    _source = now == null ? null : state.source;
+    roaming = now != null && state.roaming;
+    _pausedPosition = now == null
+        ? Duration.zero
+        : _safeOffset(now!, point!.position);
+    _backStack
+      ..clear()
+      ..addAll(state.back);
+    _forwardStack
+      ..clear()
+      ..addAll(state.forward);
     _shuffle.reset();
+    if (state.current == null && now != null) {
+      // Old versions did not store a source. Only infer it from one exact
+      // queue match, never from a song shared between different playlists.
+      bool same(List<Track> tracks) =>
+          tracks.length == _items.length &&
+          tracks.asMap().entries.every((e) => e.value.matches(_items[e.key]));
+      final candidates = [
+        if (same(data.favorites)) 'favorites',
+        for (final list in data.playlists)
+          if (same(list.tracks)) 'list:${list.id}',
+      ];
+      if (candidates.length == 1) {
+        _source = candidates.single;
+        _persist(library.update(listening: _snapshot(now!, Duration.zero)));
+      }
+    }
     _publishQueue();
-    if (now == null) _publishWidget();
+    mediaItem.add(now == null ? null : _asMediaItem(now!));
+    _publishPlayback();
+    _publishWidget();
+  }
+
+  Duration _safeOffset(Track track, Duration value) {
+    if (value.isNegative ||
+        (track.seconds > 0 && value >= Duration(seconds: track.seconds))) {
+      return Duration.zero;
+    }
+    return value;
+  }
+
+  ListeningState _snapshot(Track track, Duration offset) {
+    final old = library.data.listening;
+    final mark = ListenPoint(track.video, track.part, offset);
+    final source = roaming ? null : _source;
+    List<String> recent(List<String> stack) =>
+        stack.skip((stack.length - 200).clamp(0, stack.length)).toList();
+    return ListeningState(
+      current: mark,
+      source: source,
+      roaming: roaming,
+      lists: {...old.lists, ?source: mark},
+      back: recent(_backStack),
+      forward: recent(_forwardStack),
+    );
+  }
+
+  Future<void> saveProgress() {
+    final track = now;
+    if (track == null || loading || _currentIndex < 0) return Future.value();
+    final offset = _safeOffset(track, position);
+    final saved = library.data.listening.current;
+    if (saved == null ||
+        saved.video != track.video ||
+        saved.part != track.part) {
+      return library.update(listening: _snapshot(track, offset));
+    }
+    if (saved.position == offset) return Future.value();
+    return library.savePosition(offset);
+  }
+
+  void checkpoint() => _persist(saveProgress());
+
+  @override
+  Future<void> onTaskRemoved() async {
+    await saveProgress();
+    await library.flush();
+  }
+
+  Future<void> resumeList(List<Track> tracks, String source) async {
+    final point = library.data.listening.lists[source];
+    final index = point?.findIn(tracks) ?? -1;
+    if (index < 0) return;
+    if (!roaming &&
+        _source == source &&
+        now?.matches(tracks[index]) == true &&
+        _items.length == tracks.length &&
+        _items.asMap().entries.every((e) => e.value.matches(tracks[e.key]))) {
+      if (!playing) await play();
+      return;
+    }
+    await playList(
+      tracks,
+      start: index,
+      source: source,
+      offset: point!.position,
+    );
   }
 
   Future<void> changeMode(PlayMode value) async {
@@ -107,6 +232,9 @@ class MusicPlayer extends BaseAudioHandler {
     _forwardStack.clear();
     _announce();
     _publishWidget();
+    if (now != null) {
+      _persist(library.update(listening: _snapshot(now!, position)));
+    }
     await library.preferences.setInt('play_mode', value.index);
   }
 
@@ -117,7 +245,12 @@ class MusicPlayer extends BaseAudioHandler {
   }
 
   void setRoaming(bool value) {
+    _persist(saveProgress());
     roaming = value;
+    if (value) _source = null;
+    if (now != null) {
+      _persist(library.update(listening: _snapshot(now!, position)));
+    }
     if (value) {
       _prefetchRelated();
     } else {
@@ -127,31 +260,47 @@ class MusicPlayer extends BaseAudioHandler {
   }
 
   Future<void> startRoaming(Track seed) async {
+    checkpoint();
+    _source = null;
     roaming = true;
     if (mode == PlayMode.repeat) _persist(changeMode(PlayMode.sequence));
     await _replaceQueue([seed]);
   }
 
-  Future<void> playList(List<Track> tracks, {int? start}) async {
+  Future<void> playList(
+    List<Track> tracks, {
+    int? start,
+    String? source,
+    Duration offset = Duration.zero,
+  }) async {
     if (tracks.isEmpty) return;
     roaming = false;
-    await _replaceQueue(tracks, start: start);
+    _source = source;
+    await _replaceQueue(tracks, start: start, offset: offset);
   }
 
   Future<void> playFromList(
     List<Track> tracks,
     int index, {
     required bool details,
+    String? source,
   }) async {
     final current = now;
     if (!details || current == null || !current.matches(tracks[index])) {
-      return playList(tracks, start: index);
+      if (source != null &&
+          library.data.listening.lists[source]?.findIn(tracks) == index) {
+        return resumeList(tracks, source);
+      }
+      return playList(tracks, start: index, source: source);
     }
     // Opening the current song changes the queue without seeking or resuming.
     roaming = false;
+    _persist(saveProgress());
+    _source = source;
     final queueTracks = List.of(tracks);
     queueTracks[index] = current;
     _resetQueue(queueTracks);
+    _queueChanged();
   }
 
   void _resetQueue(List<Track> tracks) {
@@ -160,23 +309,32 @@ class MusicPlayer extends BaseAudioHandler {
     _backStack.clear();
     _forwardStack.clear();
     _shuffle.reset();
-    _queueChanged();
   }
 
-  Future<void> _replaceQueue(List<Track> tracks, {int? start}) async {
+  Future<void> _replaceQueue(
+    List<Track> tracks, {
+    int? start,
+    Duration offset = Duration.zero,
+  }) async {
+    _persist(saveProgress());
     _resetQueue(tracks);
+    _publishQueue();
     await _open(
       _items[start ?? (mode == PlayMode.shuffle ? _shuffleIndex(-1) : 0)],
+      offset: offset,
+      savePrevious: false,
     );
   }
 
   Future<void> playTrack(Track track) {
+    _persist(saveProgress());
+    _source = null;
     if (!_items.any((item) => item.key == track.key)) {
       _items = [..._items, track];
-      _queueChanged();
+      _publishQueue();
     }
     _forwardStack.clear();
-    return _open(track, rememberPrevious: true);
+    return _open(track, rememberPrevious: true, savePrevious: false);
   }
 
   void enqueue(Track track, {bool next = false}) {
@@ -190,10 +348,36 @@ class MusicPlayer extends BaseAudioHandler {
     _queueChanged();
   }
 
-  void removeFromQueue(int index) {
+  Future<void> removeFromQueue(int index) async {
     if (index < 0 || index >= _items.length) return;
+    if (index != _currentIndex) {
+      _items.removeAt(index);
+      _queueChanged();
+      return;
+    }
+    final continuePlaying = playing;
+    checkpoint();
     _items.removeAt(index);
-    _queueChanged();
+    _publishQueue();
+    if (_items.isNotEmpty && continuePlaying) {
+      await _open(_items[index % _items.length], savePrevious: false);
+      return;
+    }
+    // Do not make deleting the last item start another track.
+    final next = _items.isEmpty ? null : _items[index % _items.length];
+    final state = ListeningState(
+      current: next == null
+          ? null
+          : ListenPoint(next.video, next.part, Duration.zero),
+      lists: library.data.listening.lists,
+      source: next == null ? null : _source,
+      roaming: next != null && roaming,
+    );
+    final stopped = stop();
+    final request = _requestNumber;
+    _persist(library.update(queue: List.of(_items), listening: state));
+    await stopped;
+    if (request == _requestNumber) restoreQueue();
   }
 
   void moveQueueItem(int from, int to) {
@@ -218,7 +402,13 @@ class MusicPlayer extends BaseAudioHandler {
     now: DateTime.now(),
   );
 
-  Future<void> _open(Track track, {bool rememberPrevious = false}) async {
+  Future<void> _open(
+    Track track, {
+    bool rememberPrevious = false,
+    Duration offset = Duration.zero,
+    bool savePrevious = true,
+  }) async {
+    if (savePrevious) _persist(saveProgress());
     final previous = now;
     if (mode == PlayMode.shuffle &&
         rememberPrevious &&
@@ -231,6 +421,14 @@ class MusicPlayer extends BaseAudioHandler {
     error = null;
     _desiredPlaying = true;
     now = track;
+    actualQuality = 0;
+    _pausedPosition = _safeOffset(track, offset);
+    _persist(
+      library.update(
+        queue: List.of(_items),
+        listening: _snapshot(track, _pausedPosition),
+      ),
+    );
     _recommendations = null;
     _prefetchRelated();
     mediaItem.add(_asMediaItem(track));
@@ -238,6 +436,7 @@ class MusicPlayer extends BaseAudioHandler {
     _publishWidget();
     try {
       await _audio.pause();
+      if (request != _requestNumber) return;
       var cached = library.localFile(track);
       final resolved =
           cached?.track ?? (track.isLocal ? track : await api.resolve(track));
@@ -260,6 +459,7 @@ class MusicPlayer extends BaseAudioHandler {
                     ? api.audioHeaders
                     : null,
               ),
+              initialPosition: _safeOffset(resolved, _pausedPosition),
             )
             .timeout(const Duration(seconds: 22));
         if (request != _requestNumber) return;
@@ -277,7 +477,16 @@ class MusicPlayer extends BaseAudioHandler {
           _publishQueue();
         }
         mediaItem.add(_asMediaItem(resolved));
-        _persist(library.recordPlay(resolved, queue: List.of(_items)));
+        _persist(
+          library.recordPlay(
+            resolved,
+            queue: List.of(_items),
+            listening: _snapshot(
+              resolved,
+              _safeOffset(resolved, _pausedPosition),
+            ),
+          ),
+        );
         if (_desiredPlaying) _beginAudio(request);
       });
       _sourceChanges = load.then<void>((_) {}, onError: (Object _) {});
@@ -287,7 +496,7 @@ class MusicPlayer extends BaseAudioHandler {
     } finally {
       if (request == _requestNumber) {
         loading = false;
-        _announce();
+        _publishPlayback();
         _publishWidget();
       }
     }
@@ -314,7 +523,7 @@ class MusicPlayer extends BaseAudioHandler {
     if (now == null) {
       if (_items.isNotEmpty) await _open(_items.first);
     } else if (error != null || _requestNumber != _installedSource) {
-      await _open(now!);
+      await _open(now!, offset: position, savePrevious: false);
     } else {
       _beginAudio(_requestNumber);
     }
@@ -326,6 +535,7 @@ class MusicPlayer extends BaseAudioHandler {
     _announce();
     if (loading) _publishWidget();
     await _audio.pause();
+    await saveProgress();
   }
 
   Future<void> toggle() => playing ? pause() : play();
@@ -345,8 +555,18 @@ class MusicPlayer extends BaseAudioHandler {
   }
 
   @override
-  Future<void> seek(Duration position) =>
-      loading ? Future<void>.value() : _audio.seek(position);
+  Future<void> seek(Duration position) async {
+    if (loading || now == null) return;
+    if (_hasSource) {
+      final request = _requestNumber;
+      await _audio.seek(position);
+      if (request != _requestNumber) return;
+    } else {
+      _pausedPosition = _safeOffset(now!, position);
+      _publishPlayback();
+    }
+    await saveProgress();
+  }
 
   bool _needsRelated({int remaining = 1}) {
     final seed = now;
@@ -526,18 +746,29 @@ class MusicPlayer extends BaseAudioHandler {
 
   @override
   Future<void> stop() async {
+    _pausedPosition = position;
+    final save = saveProgress();
+    _checkpointTimer?.cancel();
     _recommendations = null;
     _desiredPlaying = false;
-    _requestNumber++;
+    final stopping = ++_requestNumber;
     loading = false;
     await _audio.stop();
+    if (stopping != _requestNumber) return save;
     _announce();
     _publishWidget();
     await super.stop();
+    await save;
   }
 
   void _queueChanged() {
-    _persist(library.update(queue: List.of(_items)));
+    final current = now;
+    _persist(
+      library.update(
+        queue: List.of(_items),
+        listening: current == null ? null : _snapshot(current, position),
+      ),
+    );
     _publishQueue();
     if (now == null) _publishWidget();
     _announce();
@@ -569,21 +800,25 @@ class MusicPlayer extends BaseAudioHandler {
       PlaybackState(
         controls: [
           MediaControl.skipToPrevious,
-          if (_audio.playing) MediaControl.pause else MediaControl.play,
+          if (playing) MediaControl.pause else MediaControl.play,
           MediaControl.skipToNext,
         ],
         systemActions: const {MediaAction.seek},
         androidCompactActionIndices: const [0, 1, 2],
-        processingState: switch (_audio.processingState) {
-          ProcessingState.idle => AudioProcessingState.idle,
-          ProcessingState.loading => AudioProcessingState.loading,
-          ProcessingState.buffering => AudioProcessingState.buffering,
-          ProcessingState.ready => AudioProcessingState.ready,
-          ProcessingState.completed => AudioProcessingState.completed,
-        },
-        playing: _audio.playing,
-        updatePosition: _audio.position,
-        bufferedPosition: _audio.bufferedPosition,
+        processingState: loading
+            ? AudioProcessingState.loading
+            : !_hasSource
+            ? AudioProcessingState.idle
+            : switch (_audio.processingState) {
+                ProcessingState.idle => AudioProcessingState.idle,
+                ProcessingState.loading => AudioProcessingState.loading,
+                ProcessingState.buffering => AudioProcessingState.buffering,
+                ProcessingState.ready => AudioProcessingState.ready,
+                ProcessingState.completed => AudioProcessingState.completed,
+              },
+        playing: playing,
+        updatePosition: position,
+        bufferedPosition: _hasSource ? _audio.bufferedPosition : Duration.zero,
         queueIndex: _currentIndex >= 0 ? _currentIndex : null,
       ),
     );
