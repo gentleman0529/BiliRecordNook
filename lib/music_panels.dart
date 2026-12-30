@@ -10,6 +10,7 @@ import 'lyrics.dart';
 import 'music_library.dart';
 import 'music_player.dart';
 import 'music_screens.dart';
+import 'roam_preferences.dart';
 import 'track.dart';
 
 Future<void> showTrackActions(
@@ -42,6 +43,7 @@ Future<void> showTrackActions(
               ('next', Icons.queue_play_next_rounded, '下一首播放'),
               ('playlist', Icons.playlist_add_rounded, '加入歌单'),
               if (!track.isLocal) ...[
+                ('roam', Icons.explore_outlined, '从这首歌开始漫游'),
                 ('parts', Icons.segment_rounded, '查看分 P'),
                 ('download', Icons.download_outlined, '缓存到本机'),
                 ('original', Icons.open_in_new_rounded, '打开原投稿'),
@@ -72,6 +74,8 @@ Future<void> showTrackActions(
         message(context, '已加入下一首');
       case 'playlist':
         await addTracksToPlaylist(context, model, [track]);
+      case 'roam':
+        await model.player.startRoaming(track);
       case 'parts':
         await _showParts(context, model, track);
       case 'download':
@@ -197,6 +201,141 @@ Future<void> _showParts(
   );
 }
 
+Future<void> _hideSong(
+  BuildContext context,
+  AppModel model,
+  Track track,
+) async {
+  final result = model.player.dislikeCurrent();
+  final messenger = ScaffoldMessenger.of(context);
+  messenger
+    ..hideCurrentSnackBar()
+    ..showSnackBar(
+      SnackBar(
+        content: const Text('漫游将不再推荐这条投稿'),
+        action: SnackBarAction(
+          label: '撤销',
+          onPressed: () async {
+            await model.library.roam.unhide(track);
+          },
+        ),
+      ),
+    );
+  try {
+    await result;
+  } catch (_) {
+    if (context.mounted) message(context, '无法保存漫游反馈');
+  }
+}
+
+Future<void> showRoamOptions(BuildContext context, AppModel model) {
+  final prefs = model.library.roam;
+  final player = model.player;
+  return showModalBottomSheet<void>(
+    context: context,
+    useSafeArea: true,
+    showDragHandle: true,
+    isScrollControlled: true,
+    builder: (sheet) => SafeArea(
+      child: ListenableBuilder(
+        listenable: player.changed,
+        builder: (context, _) => SingleChildScrollView(
+          padding: const EdgeInsets.fromLTRB(20, 0, 20, 20),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Text('漫游偏好', style: Theme.of(context).textTheme.titleLarge),
+              const SizedBox(height: 16),
+              SegmentedButton<RoamStyle>(
+                showSelectedIcon: false,
+                segments: [
+                  for (final s in RoamStyle.values)
+                    ButtonSegment(value: s, label: Text(s.label)),
+                ],
+                selected: {prefs.style},
+                onSelectionChanged: (values) async {
+                  try {
+                    await player.changeRoamStyle(values.single);
+                  } catch (_) {
+                    if (sheet.mounted) message(sheet, '漫游偏好保存失败');
+                  }
+                },
+              ),
+              const SizedBox(height: 12),
+              Text(prefs.style.description),
+              const SizedBox(height: 8),
+              Text(
+                '结合收藏、歌单和听歌历史选歌，避开最近听过的投稿。快速跳过会降低相同作者的推荐频率。',
+                style: Theme.of(context).textTheme.bodySmall,
+              ),
+              if (player.roaming) ...[
+                const SizedBox(height: 16),
+                FilledButton.tonalIcon(
+                  onPressed: player.findingMusic
+                      ? null
+                      : () async {
+                          await player.refreshRoam();
+                          if (sheet.mounted && player.roamNotice == null) {
+                            Navigator.pop(sheet);
+                          }
+                        },
+                  icon: const Icon(Icons.refresh_rounded),
+                  label: Text(player.findingMusic ? '正在选歌…' : '换一批'),
+                ),
+                if (player.roamNotice != null)
+                  Text(player.roamNotice!, textAlign: TextAlign.center),
+                TextButton(
+                  onPressed: () {
+                    player.setRoaming(false);
+                    Navigator.pop(sheet);
+                  },
+                  child: const Text('结束漫游，保留队列'),
+                ),
+              ],
+              if (prefs.hiddenCount + prefs.skipCount > 0) ...[
+                const Divider(),
+                ListTile(
+                  contentPadding: EdgeInsets.zero,
+                  title: const Text('清除漫游反馈'),
+                  subtitle: Text(
+                    '不感兴趣 ${prefs.hiddenCount} 条 · 快速跳过 ${prefs.skipCount} 条',
+                  ),
+                  trailing: const Icon(Icons.restart_alt),
+                  onTap: () async {
+                    final yes = await showDialog<bool>(
+                      context: context,
+                      builder: (dialog) => AlertDialog(
+                        title: const Text('清除漫游反馈？'),
+                        content: const Text(
+                          '之前跳过或标记不感兴趣的歌曲将有机会再次被推荐。收藏和历史不受影响。',
+                        ),
+                        actions: [
+                          TextButton(
+                            onPressed: () => Navigator.pop(dialog),
+                            child: const Text('取消'),
+                          ),
+                          FilledButton(
+                            onPressed: () => Navigator.pop(dialog, true),
+                            child: const Text('清除'),
+                          ),
+                        ],
+                      ),
+                    );
+                    if (yes != true || !sheet.mounted) return;
+                    await player.clearRoamFeedback();
+                    if (sheet.mounted) Navigator.pop(sheet);
+                  },
+                ),
+              ],
+            ],
+          ),
+        ),
+      ),
+    ),
+  );
+}
+
 class NowPlaying extends StatefulWidget {
   const NowPlaying({super.key, required this.model});
   final AppModel model;
@@ -251,7 +390,11 @@ class _NowPlayingState extends State<NowPlaying> {
             return Scaffold(
               appBar: AppBar(
                 backgroundColor: colors.surface,
-                title: const Text('正在播放'),
+                title: Text(
+                  player.roaming ? '音乐漫游' : '正在播放',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                ),
                 actions: [
                   IconButton(
                     tooltip: '播放队列',
@@ -357,6 +500,11 @@ class _NowPlayingState extends State<NowPlaying> {
                               ),
                             ],
                           ),
+                        if (player.roaming && player.roamNotice != null)
+                          Text(
+                            player.roamNotice!,
+                            style: Theme.of(context).textTheme.bodySmall,
+                          ),
                         _Progress(player: player),
                         const SizedBox(height: 8),
                         Wrap(
@@ -415,6 +563,30 @@ class _NowPlayingState extends State<NowPlaying> {
                           spacing: 10,
                           runSpacing: 6,
                           children: [
+                            if (player.roaming) ...[
+                              ActionChip(
+                                avatar: const Icon(Icons.tune_rounded),
+                                label: Text(model.library.roam.style.label),
+                                onPressed: () =>
+                                    showRoamOptions(context, model),
+                              ),
+                              ActionChip(
+                                avatar: const Icon(Icons.refresh_rounded),
+                                label: Text(
+                                  player.findingMusic ? '选歌中' : '换一批',
+                                ),
+                                onPressed: player.findingMusic
+                                    ? null
+                                    : player.refreshRoam,
+                              ),
+                              if (track != null && !track.isLocal)
+                                ActionChip(
+                                  avatar: const Icon(Icons.thumb_down_outlined),
+                                  label: const Text('不感兴趣'),
+                                  onPressed: () =>
+                                      _hideSong(context, model, track),
+                                ),
+                            ],
                             ActionChip(
                               avatar: const Icon(Icons.timer_outlined),
                               label: Text(
@@ -1082,6 +1254,12 @@ class SettingsScreen extends StatelessWidget {
           secondary: const Icon(Icons.explore_outlined),
           title: const Text('相关歌曲漫游'),
           subtitle: const Text('接近队列末尾时补充相关投稿'),
+        ),
+        ListTile(
+          leading: const Icon(Icons.tune_rounded),
+          title: const Text('漫游偏好'),
+          subtitle: Text('${model.library.roam.style.label} · 调整推荐和管理反馈'),
+          onTap: () => showRoamOptions(context, model),
         ),
         const _Group('数据'),
         ListTile(

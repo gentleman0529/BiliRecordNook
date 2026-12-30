@@ -61,6 +61,10 @@ class _IdlePlayer implements MusicPlayer {
   @override
   int get quality => 30280;
   @override
+  bool get findingMusic => false;
+  @override
+  String? get roamNotice => null;
+  @override
   bool get roaming => roamingSeed != null;
   @override
   Future<void> startRoaming(Track seed) async {
@@ -156,14 +160,14 @@ void main() {
     expect(player.items, [track, other]);
     await player.skipToNext();
     expect(player.now, track);
-    expect(requests, 1);
+    expect(requests, 2);
 
     await player.startRoaming(track);
     await tester.pumpAndSettle();
     tester.widget<SongRow>(rows.first).onDetails();
     pending.complete(
       http.Response(
-        '{"code":0,"data":[{"bvid":"BVlate","title":"late"}]}',
+        '{"code":0,"data":[{"bvid":"BVlate","title":"late","tid":31}]}',
         200,
       ),
     );
@@ -172,7 +176,7 @@ void main() {
     expect(player.roaming, isFalse);
     expect(player.items, [track, other]);
     expect(player.now, track);
-    expect(requests, 2);
+    expect(requests, 4);
     await player.skipToNext();
     expect(player.now, other);
   });
@@ -199,7 +203,7 @@ void main() {
           'code': 0,
           'data': [
             {'bvid': track.video, 'title': 'seed'},
-            {'bvid': 'BVnext', 'title': 'next'},
+            {'bvid': 'BVnext', 'title': 'next', 'tid': 31},
             {'bvid': 'BVnext', 'title': 'duplicate'},
           ],
         }),
@@ -209,11 +213,13 @@ void main() {
     await skip;
     expect(player.now?.video, 'BVnext');
     expect(player.items, hasLength(2));
-    expect(requests, hasLength(2));
+    // Both the current song and the original anchor contribute to refill.
+    expect(requests, hasLength(3));
     await player.playList([track]);
+    requests[1].complete(http.Response('{"code":0,"data":[]}', 200));
     requests.last.complete(
       http.Response(
-        '{"code":0,"data":[{"bvid":"BVlate","title":"late"}]}',
+        '{"code":0,"data":[{"bvid":"BVlate","title":"late","tid":31}]}',
         200,
       ),
     );

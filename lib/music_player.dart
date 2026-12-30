@@ -12,6 +12,8 @@ import 'package:path_provider/path_provider.dart';
 import 'bili_client.dart';
 import 'listening_state.dart';
 import 'music_library.dart';
+import 'roam_engine.dart';
+import 'roam_preferences.dart';
 import 'shuffle_cycle.dart';
 import 'track.dart';
 
@@ -77,7 +79,26 @@ class MusicPlayer extends BaseAudioHandler {
   DateTime? sleepUntil;
   bool loading = false;
   bool roaming = false;
+  late final _engine = RoamEngine(library);
+  List<Track> _anchors = [];
+  final _suggested = <String>{};
+  final _replaced = <String>{};
   Future<void>? _recommendations;
+  int _pauseRevision = 0;
+  String? roamNotice;
+  bool get findingMusic => _recommendations != null;
+  void _cancelRoamFetch() {
+    _recommendations = null;
+    roamNotice = null;
+  }
+
+  void _resetRoam([Track? seed]) {
+    _cancelRoamFetch();
+    _suggested.clear();
+    _replaced.clear();
+    _anchors = seed == null ? [] : _engine.anchors(seed);
+  }
+
   Track? now;
   String? error;
   int actualQuality = 0;
@@ -111,7 +132,7 @@ class MusicPlayer extends BaseAudioHandler {
     loading = false;
     error = null;
     actualQuality = 0;
-    _recommendations = null;
+    _resetRoam();
     final data = library.data;
     final state = data.listening;
     _items = List.of(data.queue);
@@ -126,6 +147,10 @@ class MusicPlayer extends BaseAudioHandler {
     now = index < 0 ? null : _items[index];
     _source = now == null ? null : state.source;
     roaming = now != null && state.roaming;
+    if (roaming) {
+      _anchors = state.anchors.isEmpty ? _engine.anchors(now!) : state.anchors;
+      _suggested.addAll(state.suggested);
+    }
     _pausedPosition = now == null
         ? Duration.zero
         : _safeOffset(now!, point!.position);
@@ -135,7 +160,12 @@ class MusicPlayer extends BaseAudioHandler {
     _forwardStack
       ..clear()
       ..addAll(state.forward);
-    _shuffle.reset();
+    // A resumed shuffle must not offer the previous roam tracks as new.
+    _shuffle.reset(
+      heard: roaming && mode == PlayMode.shuffle
+          ? _backStack.map((key) => data.alternateSources[key] ?? key)
+          : const [],
+    );
     if (state.current == null && now != null) {
       // Old versions did not store a source. Only infer it from one exact
       // queue match, never from a song shared between different playlists.
@@ -176,6 +206,8 @@ class MusicPlayer extends BaseAudioHandler {
       current: mark,
       source: source,
       roaming: roaming,
+      anchors: roaming ? _anchors : const [],
+      suggested: roaming ? Set.of(_suggested) : const {},
       lists: {...old.lists, ?source: mark},
       back: recent(_backStack),
       forward: recent(_forwardStack),
@@ -246,16 +278,16 @@ class MusicPlayer extends BaseAudioHandler {
 
   void setRoaming(bool value) {
     _persist(saveProgress());
+    _resetRoam(value ? now : null);
     roaming = value;
-    if (value) _source = null;
+    if (value) {
+      _source = null;
+      if (mode == PlayMode.repeat) _persist(changeMode(PlayMode.sequence));
+    }
     if (now != null) {
       _persist(library.update(listening: _snapshot(now!, position)));
     }
-    if (value) {
-      _prefetchRelated();
-    } else {
-      _recommendations = null;
-    }
+    if (value) _prefetchRelated();
     _announce();
   }
 
@@ -264,6 +296,14 @@ class MusicPlayer extends BaseAudioHandler {
     _source = null;
     roaming = true;
     if (mode == PlayMode.repeat) _persist(changeMode(PlayMode.sequence));
+    final current = now;
+    if (current != null && current.matches(seed) && !loading && error == null) {
+      _resetQueue([current]);
+      _queueChanged();
+      _prefetchRelated();
+      if (!playing) await play();
+      return;
+    }
     await _replaceQueue([seed]);
   }
 
@@ -304,7 +344,7 @@ class MusicPlayer extends BaseAudioHandler {
   }
 
   void _resetQueue(List<Track> tracks) {
-    _recommendations = null;
+    _resetRoam(roaming ? tracks.firstOrNull : null);
     _items = List.of(tracks);
     _backStack.clear();
     _forwardStack.clear();
@@ -339,6 +379,7 @@ class MusicPlayer extends BaseAudioHandler {
 
   void enqueue(Track track, {bool next = false}) {
     if (now?.matches(track) == true) return;
+    _suggested.remove(track.video);
     _items.removeWhere(track.matches);
     if (next) {
       _items.insert((_currentIndex + 1).clamp(0, _items.length), track);
@@ -350,6 +391,7 @@ class MusicPlayer extends BaseAudioHandler {
 
   Future<void> removeFromQueue(int index) async {
     if (index < 0 || index >= _items.length) return;
+    _suggested.remove(_items[index].video);
     if (index != _currentIndex) {
       _items.removeAt(index);
       _queueChanged();
@@ -372,6 +414,8 @@ class MusicPlayer extends BaseAudioHandler {
       lists: library.data.listening.lists,
       source: next == null ? null : _source,
       roaming: next != null && roaming,
+      anchors: _anchors,
+      suggested: Set.of(_suggested),
     );
     final stopped = stop();
     final request = _requestNumber;
@@ -382,6 +426,7 @@ class MusicPlayer extends BaseAudioHandler {
 
   void moveQueueItem(int from, int to) {
     final moved = _items.removeAt(from);
+    _suggested.remove(moved.video);
     _items.insert(to, moved);
     _queueChanged();
   }
@@ -421,6 +466,7 @@ class MusicPlayer extends BaseAudioHandler {
     error = null;
     _desiredPlaying = true;
     now = track;
+    _suggested.remove(track.video);
     actualQuality = 0;
     _pausedPosition = _safeOffset(track, offset);
     _persist(
@@ -429,7 +475,6 @@ class MusicPlayer extends BaseAudioHandler {
         listening: _snapshot(track, _pausedPosition),
       ),
     );
-    _recommendations = null;
     _prefetchRelated();
     mediaItem.add(_asMediaItem(track));
     _announce();
@@ -531,6 +576,7 @@ class MusicPlayer extends BaseAudioHandler {
 
   @override
   Future<void> pause() async {
+    _pauseRevision++;
     _desiredPlaying = false;
     _announce();
     if (loading) _publishWidget();
@@ -568,9 +614,12 @@ class MusicPlayer extends BaseAudioHandler {
     await saveProgress();
   }
 
-  bool _needsRelated({int remaining = 1}) {
+  bool _needsRelated({int remaining = 3}) {
     final seed = now;
-    if (!roaming || seed == null || seed.isLocal || _items.isEmpty) {
+    if (!roaming ||
+        seed == null ||
+        _items.isEmpty ||
+        (seed.isLocal && _anchors.isEmpty)) {
       return false;
     }
     if (mode != PlayMode.shuffle) {
@@ -582,53 +631,197 @@ class MusicPlayer extends BaseAudioHandler {
 
   void _prefetchRelated() {
     if (_recommendations != null || !_needsRelated()) return;
-    final seed = now!;
+    unawaited(_fill());
+  }
+
+  Future<List<Track>> _related(Track seed) async {
+    try {
+      return await api.related(seed).timeout(const Duration(seconds: 4));
+    } on Exception {
+      return const [];
+    }
+  }
+
+  // Give a second source a short chance to contribute, without blocking a
+  // usable queue on a slow request. Late results cannot modify the result.
+  Future<List<Track>> _collect(
+    List<Track> seeds,
+    bool Function(List<Track>) usable,
+  ) async {
+    if (seeds.isEmpty) return const [];
+    if (seeds.length == 1) return _related(seeds.single);
+    final result = Completer<List<Track>>();
+    final candidates = <Track>[];
+    Timer? grace;
+    var remaining = seeds.length;
+    void finish() {
+      grace?.cancel();
+      if (!result.isCompleted) result.complete(candidates);
+    }
+
+    for (final seed in seeds) {
+      unawaited(
+        _related(seed).then((batch) {
+          if (result.isCompleted) return;
+          candidates.addAll(batch);
+          if (--remaining == 0) {
+            finish();
+          } else if (usable(batch)) {
+            grace = Timer(const Duration(milliseconds: 350), finish);
+          }
+        }),
+      );
+    }
+    return result.future;
+  }
+
+  // A batch belongs to a session, not to the song that started the request.
+  // Fast skips can reuse it. Starting another list invalidates the whole batch.
+  Future<void> _fill({bool refresh = false, bool rerank = false}) {
+    final seed = now;
+    if (!roaming || seed == null) return Future.value();
+    if (_recommendations != null && !refresh) return _recommendations!;
+    final sources = _engine.sources(seed, _anchors);
+    if (sources.length < 3) {
+      final used = sources.map((t) => t.video).toSet();
+      sources.addAll(
+        library.data.history
+            .followedBy(library.data.favorites)
+            .where(
+              (t) =>
+                  !t.isLocal &&
+                  !library.roam.hidden(t) &&
+                  !library.roam.skipped(t) &&
+                  used.add(t.video),
+            )
+            .take(3 - sources.length),
+      );
+    }
+    roamNotice = null;
     late final Future<void> pending;
-    pending = api
-        .related(seed)
-        .then<void>((related) {
-          if (_recommendations != pending || !roaming) return;
-          final seen = _items.map((item) => item.video).toSet();
-          final fresh = related
-              .where((item) => seen.add(item.video))
-              .take(6)
-              .toList();
-          if (fresh.isEmpty) return;
-          _items.addAll(fresh);
-          _queueChanged();
-        })
-        .onError<Exception>((_, _) {
-          // A failed prefetch must not interrupt the current audio.
-        })
-        .whenComplete(() {
-          if (_recommendations == pending) _recommendations = null;
-        });
+    bool active() => roaming && identical(_recommendations, pending);
+    Future<void> refill() async {
+      final first = sources.take(2).toList();
+
+      List<Track> retained() => rerank
+          ? _items.where((t) => !_suggested.contains(t.video)).toList()
+          : _items;
+      List<Track> choose(List<Track> raw) {
+        return _engine.rank(
+          candidates: raw,
+          references: [..._anchors, ...first]
+              .where((t) => !library.roam.hidden(t) && !library.roam.skipped(t))
+              .toList(),
+          queue: retained(),
+          current: now!,
+          excluded: _replaced,
+        );
+      }
+
+      final candidates = await _collect(
+        first,
+        (batch) =>
+            active() &&
+            _engine.eligible(batch, retained(), _replaced).isNotEmpty,
+      );
+      if (!active()) return;
+      var picks = choose(candidates);
+      if (picks.isEmpty && sources.length > 2) {
+        final fallback = await _related(sources[2]);
+        if (!active()) return;
+        picks = choose(fallback);
+      }
+      if (picks.isEmpty) {
+        roamNotice = refresh ? '暂时没有新推荐，已保留原队列' : '没有更多推荐，点「换一批」重试';
+        return;
+      }
+      if (refresh) {
+        // Never remove the playing track, manually queued tracks, or history.
+        _items.removeWhere(
+          (t) => _suggested.contains(t.video) && t.video != now?.video,
+        );
+        _replaced.addAll(_suggested);
+        _replaced.removeAll(picks.map((t) => t.video));
+        while (_replaced.length > 100) {
+          _replaced.remove(_replaced.first);
+        }
+        _suggested.clear();
+      }
+      _items.addAll(picks);
+      _suggested.addAll(picks.map((t) => t.video));
+      _queueChanged();
+    }
+
+    pending = refill().whenComplete(() {
+      if (active()) {
+        _recommendations = null;
+        _announce();
+      }
+    });
     _recommendations = pending;
+    _announce();
+    return pending;
+  }
+
+  Future<void> refreshRoam() => _recommendations ?? _fill(refresh: true);
+
+  Future<void> changeRoamStyle(RoamStyle style) async {
+    if (library.roam.style == style) return;
+    final write = library.roam.select(style);
+    _announce();
+    await Future.wait([write, if (roaming) _fill(refresh: true, rerank: true)]);
+  }
+
+  Future<void> clearRoamFeedback() async {
+    await library.roam.clearFeedback();
+    _announce();
+  }
+
+  Future<void> dislikeCurrent() async {
+    final track = now;
+    if (track == null || !roaming || track.isLocal) return;
+    final write = library.roam.hide(track);
+    _announce();
+    await Future.wait([write, _advance(automatic: false)]);
   }
 
   @override
-  Future<void> skipToNext() => _advance(automatic: false);
+  Future<void> skipToNext() {
+    final track = now;
+    final quickSkip =
+        roaming &&
+        track != null &&
+        !track.isLocal &&
+        _hasSource &&
+        playing &&
+        position < const Duration(seconds: 20) &&
+        !library.isFavorite(track);
+    return _advance(automatic: false, skipped: quickSkip ? track : null);
+  }
 
-  Future<void> _advance({required bool automatic}) async {
+  Future<void> _advance({required bool automatic, Track? skipped}) async {
     if (_items.isEmpty) return;
     if (_needsRelated(remaining: 0)) {
       final request = _requestNumber;
-      final wasPlaying = _desiredPlaying;
+      final pauseRevision = _pauseRevision;
       _prefetchRelated();
       await _recommendations;
-      if (!roaming) return;
-      if (request != _requestNumber ||
+      if (!roaming ||
+          request != _requestNumber ||
           _items.isEmpty ||
-          ((automatic || wasPlaying) && !_desiredPlaying)) {
+          pauseRevision != _pauseRevision ||
+          (automatic && !_desiredPlaying)) {
         return;
       }
-      if (roaming && _items.length == 1) {
-        if (automatic) await pause();
-        if (request != _requestNumber) return;
-        error = '暂时没有新的漫游推荐，点下一首重试';
-        _announce();
+      if (_needsRelated(remaining: 0)) {
+        if (automatic || (now != null && library.roam.hidden(now!))) {
+          await pause();
+        }
         return;
       }
+    }
+    if (skipped != null && _items.length > 1) {
+      _persist(library.roam.skip(skipped));
     }
     if (mode == PlayMode.shuffle) {
       while (_forwardStack.isNotEmpty) {
@@ -749,7 +942,7 @@ class MusicPlayer extends BaseAudioHandler {
     _pausedPosition = position;
     final save = saveProgress();
     _checkpointTimer?.cancel();
-    _recommendations = null;
+    _cancelRoamFetch();
     _desiredPlaying = false;
     final stopping = ++_requestNumber;
     loading = false;

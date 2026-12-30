@@ -10,82 +10,8 @@ import 'package:bili_music_next/music_screens.dart';
 import 'package:bili_music_next/track.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:just_audio/just_audio.dart';
-import 'package:shared_preferences/shared_preferences.dart';
 
-class _Store implements SharedPreferencesAsync {
-  final data = <String, String>{};
-  final failures = <String>{};
-  @override
-  Future<String?> getString(String key) async => data[key];
-  @override
-  Future<void> setString(String key, String value) async {
-    if (failures.contains(key)) throw StateError('模拟存储空间不足');
-    data[key] = value;
-  }
-
-  @override
-  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
-}
-
-class _Audio implements AudioPlayer {
-  final starts = <Duration>[];
-  Completer<void>? gate;
-  bool offline = false;
-  @override
-  bool playing = false;
-  @override
-  Duration position = Duration.zero;
-  @override
-  Duration get bufferedPosition => position;
-  @override
-  Duration get duration => const Duration(minutes: 4);
-  @override
-  ProcessingState get processingState => ProcessingState.ready;
-  @override
-  Stream<PlaybackEvent> get playbackEventStream => const Stream.empty();
-  @override
-  Stream<PlayerState> get playerStateStream => const Stream.empty();
-  @override
-  Stream<Duration> get positionStream => const Stream.empty();
-  @override
-  Future<Duration?> setAudioSource(
-    AudioSource source, {
-    bool preload = true,
-    int? initialIndex,
-    Duration? initialPosition,
-  }) async {
-    await gate?.future;
-    if (offline) throw StateError('离线');
-    position = initialPosition ?? Duration.zero;
-    starts.add(position);
-    return duration;
-  }
-
-  @override
-  Future<void> play() async {
-    playing = true;
-  }
-
-  @override
-  Future<void> pause() async {
-    playing = false;
-  }
-
-  @override
-  Future<void> stop() async {
-    playing = false;
-    position = Duration.zero;
-  }
-
-  @override
-  Future<void> seek(Duration? value, {int? index}) async {
-    position = value!;
-  }
-
-  @override
-  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
-}
+import 'support/playback_fakes.dart';
 
 const _a = Track(
   video: 'content://demo/1',
@@ -105,20 +31,20 @@ const _offset = Duration(milliseconds: 74520);
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
-  late _Store store;
+  late TestPreferences store;
   late MusicLibrary library;
   late MusicPlayer player;
-  late _Audio audio;
+  late TestAudio audio;
   Future<void> reopen() async {
     library = MusicLibrary(store);
     await library.initialize();
-    audio = _Audio();
+    audio = TestAudio();
     player = MusicPlayer(api: BiliClient(), library: library, audio: audio);
     player.restoreQueue();
   }
 
   setUp(() async {
-    store = _Store();
+    store = TestPreferences();
     await reopen();
     await library.update(favorites: _songs);
   });

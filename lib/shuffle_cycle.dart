@@ -9,7 +9,11 @@ class ShuffleCycle {
   final Random _random;
   final Set<String> _heard = {};
 
-  void reset() => _heard.clear();
+  void reset({Iterable<String> heard = const []}) {
+    _heard
+      ..clear()
+      ..addAll(heard);
+  }
 
   int remaining(
     List<Track> tracks,

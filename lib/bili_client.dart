@@ -334,6 +334,22 @@ class BiliClient {
     throw const BiliException('该投稿没有可用的音频流');
   }
 
+  static const _musicSections = {
+    3,
+    28,
+    29,
+    30,
+    31,
+    59,
+    130,
+    193,
+    243,
+    244,
+    265,
+    266,
+    267,
+  };
+
   Future<List<Track>> related(Track track) async {
     final data = object(
       jsonDecode(
@@ -348,7 +364,9 @@ class BiliClient {
     if (number(data['code']) != 0) throw const BiliException('暂时无法获取推荐');
     return [
       for (final item in array(data['data']).map(object))
-        if (string(item['bvid']).isNotEmpty)
+        if (_musicSections.contains(number(item['tid'])) &&
+            string(item['bvid']).isNotEmpty &&
+            string(item['title']).trim().isNotEmpty)
           Track(
             video: string(item['bvid']),
             title: string(item['title']),

@@ -6,6 +6,7 @@ import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'track.dart';
+import 'roam_preferences.dart';
 import 'listening_state.dart';
 
 class NamedPlaylist {
@@ -282,6 +283,7 @@ class LibraryData {
 class MusicLibrary extends ChangeNotifier {
   MusicLibrary(this.preferences);
   final SharedPreferencesAsync preferences;
+  late final roam = RoamPreferences(preferences);
   static const _dataKey = 'music_library_v1';
   static const _positionKey = 'music_position_v1';
   int _generation = 0;
@@ -296,6 +298,7 @@ class MusicLibrary extends ChangeNotifier {
   String? loadError;
 
   Future<void> initialize() async {
+    await roam.load();
     final saved = await preferences.getString(_dataKey);
     final cache = await preferences.getString(_cacheKey);
     try {

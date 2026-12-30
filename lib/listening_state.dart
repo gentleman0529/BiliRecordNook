@@ -42,6 +42,8 @@ class ListeningState {
     this.current,
     this.source,
     this.roaming = false,
+    this.anchors = const [],
+    this.suggested = const {},
     this.lists = const {},
     this.back = const [],
     this.forward = const [],
@@ -50,6 +52,8 @@ class ListeningState {
   final ListenPoint? current;
   final String? source;
   final bool roaming;
+  final List<Track> anchors;
+  final Set<String> suggested;
   final Map<String, ListenPoint> lists;
   final List<String> back;
   final List<String> forward;
@@ -70,6 +74,12 @@ class ListeningState {
           : ListenPoint.fromJson(data['current']),
       source: data['source'] as String?,
       roaming: data['roaming'] == true,
+      anchors: array(data['anchors'])
+          .take(3)
+          .map((m) => Track.fromJson(object(m)))
+          .where((t) => t.video.isNotEmpty && !t.isLocal)
+          .toList(),
+      suggested: array(data['suggested']).whereType<String>().toSet(),
       lists: object(data['lists'])
           .map((id, point) => MapEntry(id, ListenPoint.fromJson(point))),
       back: stack('back'),
@@ -81,6 +91,8 @@ class ListeningState {
     'current': current,
     'source': source,
     'roaming': roaming,
+    if (roaming) 'anchors': anchors,
+    if (roaming) 'suggested': suggested.toList(),
     'lists': lists,
     'back': back,
     'forward': forward,
@@ -94,6 +106,8 @@ class ListeningState {
       current: point,
       source: source,
       roaming: roaming,
+      anchors: anchors,
+      suggested: suggested,
       lists: {...lists, ?source: point},
       back: back,
       forward: forward,

@@ -33,7 +33,12 @@ class AppModel extends ChangeNotifier {
   Track? get roamingSeed => library.data.history
       .followedBy(library.data.favorites)
       .followedBy(library.data.playlists.expand((playlist) => playlist.tracks))
-      .where((track) => !track.isLocal)
+      .where(
+        (track) =>
+            !track.isLocal &&
+            !library.roam.hidden(track) &&
+            !library.roam.skipped(track),
+      )
       .firstOrNull;
 
   AppModel(this.player, this.library, this.api);
@@ -264,11 +269,17 @@ class _MusicHomeState extends State<MusicHome> with WidgetsBindingObserver {
     final nav = Navigator.of(context);
     nav.popUntil((route) => route.isFirst);
     final seed = model.roamingSeed;
-    final search = target == 'search' || (target == 'roam' && seed == null);
+    final resumeRoam = model.player.roaming && model.player.now != null;
+    final search =
+        target == 'search' || (target == 'roam' && !resumeRoam && seed == null);
     setState(() => selected = search ? 1 : 0);
     if (search) return;
     if (target == 'roam') {
-      await model.player.startRoaming(seed!);
+      if (resumeRoam) {
+        if (!model.player.playing) await model.player.play();
+      } else {
+        await model.player.startRoaming(seed!);
+      }
       return;
     }
     final list = target == 'favorites'
@@ -380,11 +391,11 @@ class LibraryScreen extends StatelessWidget {
       final library = model.library;
       final data = library.data;
       final colors = Theme.of(context).colorScheme;
-      final seed = model.roamingSeed;
       final player = model.player;
       void enterRoaming({required bool details}) {
+        final seed = model.roamingSeed;
         if (player.roaming && player.now != null) {
-          if (!details && !player.playing) unawaited(player.play());
+          if (!details) unawaited(player.toggle());
         } else if (seed != null) {
           unawaited(player.startRoaming(seed));
         } else {
@@ -410,34 +421,62 @@ class LibraryScreen extends StatelessWidget {
               listenable: player.changed,
               builder: (context, _) {
                 final current = player.roaming ? player.now : null;
-                final song = current ?? seed;
+                final song = current ?? model.roamingSeed;
+                final playing = current != null && player.playing;
                 return ListTile(
                   contentPadding: const EdgeInsets.all(12),
-                  leading: song == null
+                  leading: MediaQuery.sizeOf(context).width < 335
+                      ? null
+                      : song == null
                       ? const SizedBox(
                           width: 60,
                           height: 60,
                           child: Icon(Icons.explore_outlined, size: 32),
                         )
                       : Cover(track: song, size: 60),
-                  title: const Text('漫游'),
+                  title: Wrap(
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    spacing: 8,
+                    children: [
+                      const Text('漫游'),
+                      Text(
+                        library.roam.style.label,
+                        style: Theme.of(context).textTheme.labelMedium
+                            ?.copyWith(color: colors.onSecondaryContainer),
+                      ),
+                    ],
+                  ),
                   subtitle: Text(
                     song?.title ?? '先找一首歌作为起点',
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                   ),
-                  trailing: IconButton.filled(
-                    tooltip: song == null
-                        ? '搜索起点歌曲'
-                        : current == null
-                        ? '开始漫游'
-                        : '继续漫游',
-                    onPressed: () => enterRoaming(details: false),
-                    icon: Icon(
-                      song == null
-                          ? Icons.search_rounded
-                          : Icons.play_arrow_rounded,
-                    ),
+                  trailing: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      IconButton(
+                        tooltip: '漫游偏好',
+                        onPressed: () => showRoamOptions(context, model),
+                        icon: const Icon(Icons.tune_rounded),
+                      ),
+                      IconButton.filled(
+                        tooltip: song == null
+                            ? '搜索起点歌曲'
+                            : current == null
+                            ? '开始漫游'
+                            : playing
+                            ? '暂停漫游'
+                            : '继续漫游',
+                        onPressed: () => enterRoaming(details: false),
+                        icon: Icon(
+                          song == null
+                              ? Icons.search_rounded
+                              : playing
+                              ? Icons.pause_rounded
+                              : Icons.play_arrow_rounded,
+                        ),
+                      ),
+                    ],
                   ),
                   onTap: () => enterRoaming(details: true),
                 );
